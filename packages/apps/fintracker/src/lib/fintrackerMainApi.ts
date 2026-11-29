@@ -1454,6 +1454,136 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
         )
       }
 
+      if (action === 'exportData') {
+        // Everything FinTracker holds for the active org, as stored, so the
+        // owner has a copy that does not depend on this app or this database.
+        // Read-only, and every table is filtered to the resolved org — never
+        // the session's raw value. Insurance policies are the vault's and are
+        // left to it; their premiums mirrored from here are included.
+        const scoped = <T extends { orgId: unknown }>(table: T) => whereOrgFilter(table, budgetScope)
+        const [
+          txnRows,
+          budgetRows,
+          sourceRows,
+          lendingRows,
+          jewelLoanRows,
+          jewelRepayRows,
+          cashLoanRows,
+          cashRepayRows,
+          emiLoanRows,
+          emiRepayRows,
+          savingsRows,
+          goldItemRows,
+          goldLendRows,
+          goldResourceRows,
+          goldHistoryRows,
+          subscriptionRows,
+          chargeRows,
+          otherInvRows,
+          otherInvTxnRows,
+          stockRows,
+          fundRows,
+          premiumRows,
+          settingsBlob,
+        ] = await Promise.all([
+          db.select().from(transactions).where(scoped(transactions)).orderBy(transactions.date, transactions.id),
+          db.select().from(budget).where(budgetRowsBaseWhere(budgetScope)),
+          db.select().from(paymentSources).where(scoped(paymentSources)),
+          db.select().from(lending).where(scoped(lending)).orderBy(lending.date),
+          db.select().from(jewelLoans).where(scoped(jewelLoans)),
+          db.select().from(jewelLoanRepayments).where(scoped(jewelLoanRepayments)),
+          db.select().from(cashLoans).where(scoped(cashLoans)),
+          db.select().from(cashLoanRepayments).where(scoped(cashLoanRepayments)),
+          db.select().from(emiLoans).where(scoped(emiLoans)),
+          db.select().from(emiLoanRepayments).where(scoped(emiLoanRepayments)),
+          db.select().from(savings).where(scoped(savings)).orderBy(savings.date),
+          db.select().from(goldItems).where(scoped(goldItems)),
+          db.select().from(goldLends).where(scoped(goldLends)),
+          db.select().from(goldResources).where(scoped(goldResources)),
+          db.select().from(goldHistory).where(scoped(goldHistory)),
+          db.select().from(subscriptions).where(scoped(subscriptions)),
+          db.select().from(subscriptionCharges).where(scoped(subscriptionCharges)),
+          db.select().from(otherInvestments).where(scoped(otherInvestments)),
+          db.select().from(otherInvestmentTxns).where(scoped(otherInvestmentTxns)),
+          db.select().from(stocks).where(scoped(stocks)),
+          db.select().from(mutualFunds).where(scoped(mutualFunds)),
+          db.select().from(insurancePremiums).where(scoped(insurancePremiums)),
+          loadFintrackerSettingsJson(db, em, budgetScope),
+        ])
+        // Only the keys FinTracker itself reads and writes; the org blob can
+        // carry other apps' settings.
+        const settingsOut: Record<string, unknown> = {}
+        for (const k of [
+          'goldRate',
+          'usdToInr',
+          'currency',
+          'roundOff',
+          'openingBal',
+          'fintracker',
+          'loansSpreadsheetId',
+          'emiSheetName',
+          'expensesSheetId',
+          'assetsSheetId',
+        ]) {
+          if (settingsBlob[k] !== undefined) settingsOut[k] = settingsBlob[k]
+        }
+        const [org] = await db
+          .select({ id: organizations.id, name: organizations.name })
+          .from(organizations)
+          .where(eq(organizations.id, budgetScope.orgId))
+          .limit(1)
+        return ok(
+          res,
+          {
+            format: 'fintracker-export',
+            version: 1,
+            exportedAt: new Date().toISOString(),
+            org: org ?? { id: budgetScope.orgId, name: '' },
+            counts: {
+              transactions: txnRows.length,
+              budget: budgetRows.length,
+              paymentSources: sourceRows.length,
+              lending: lendingRows.length,
+              loans: jewelLoanRows.length + cashLoanRows.length + emiLoanRows.length,
+              loanRepayments: jewelRepayRows.length + cashRepayRows.length + emiRepayRows.length,
+              savings: savingsRows.length,
+              gold: goldItemRows.length,
+              subscriptions: subscriptionRows.length,
+              subscriptionCharges: chargeRows.length,
+              otherInvestments: otherInvRows.length,
+            },
+            settings: settingsOut,
+            transactions: txnRows,
+            budget: budgetRows,
+            paymentSources: sourceRows,
+            lending: lendingRows,
+            loans: {
+              jewel: jewelLoanRows,
+              jewelRepayments: jewelRepayRows,
+              cash: cashLoanRows,
+              cashRepayments: cashRepayRows,
+              emi: emiLoanRows,
+              emiRepayments: emiRepayRows,
+            },
+            savings: savingsRows,
+            gold: {
+              items: goldItemRows,
+              lends: goldLendRows,
+              resources: goldResourceRows,
+              history: goldHistoryRows,
+            },
+            subscriptions: subscriptionRows,
+            subscriptionCharges: chargeRows,
+            otherInvestments: otherInvRows,
+            otherInvestmentTxns: otherInvTxnRows,
+            stocks: stockRows,
+            mutualFunds: fundRows,
+            insurancePremiums: premiumRows,
+          },
+          traceId,
+        )
+      }
+
       if (action === 'init') {
         const settingsBlob = await loadFintrackerSettingsJson(db, em, budgetScope)
         const initPrefs = parseFintrackerPrefs(settingsBlob)

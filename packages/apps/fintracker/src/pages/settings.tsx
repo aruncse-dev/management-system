@@ -31,6 +31,7 @@ import {
 } from '../api';
 import { ACCOUNT_KINDS, accountKindMeta, THEME_COLORS } from '../config';
 import { AccountKindPills, kindsPresent } from '../components/AccountKindPills';
+import { ExportDataCard } from '../components/ExportDataCard';
 import {
   LoadingState,
   SectionBlock,
@@ -1019,6 +1020,7 @@ export default function Settings() {
               </SectionBlock>
             ) : null}
 
+            {!loading ? <ExportDataCard /> : null}
           </>
         )}
 

@@ -197,6 +197,17 @@ async function addRowIdempotent(p: Record<string, unknown>): Promise<string> {
   }
 }
 
+/** `exportData`: rows as stored, grouped by module. Only the shape the client reads is typed. */
+export interface ExportPayload {
+  format: 'fintracker-export'
+  version: number
+  exportedAt: string
+  org: { id: string; name: string }
+  counts: Record<string, number>
+  transactions: import('./lib/exportData').ExportTxnRow[]
+  [section: string]: unknown
+}
+
 export interface InitData {
   months: MonthRef[];
   budget: Budget;
@@ -687,6 +698,8 @@ export const api = {
   getDashboardSummary: (month: string, year: string, months = 6) =>
     get<DashboardSummary>('summary', { month, year, months: String(months) }),
   getData:       (month: string, year: string)  => get<Transaction[]>('getData', { month, year }),
+  /** Everything FinTracker holds for the active org (see `exportData` on the server). */
+  exportData:    () => get<ExportPayload>('exportData'),
   addRow:        (p: Record<string, unknown>)   => addRowIdempotent(p),
   updateRow:     (p: Record<string, unknown>)   => post<boolean>({ action: 'updateRow', ...p }),
   deleteRow:     (month: string, year: string, id: string) => post<boolean>({ action: 'deleteRow', month, year, id }),
