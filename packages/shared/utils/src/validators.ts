@@ -45,7 +45,38 @@ export function moneyAmount(v: unknown): string | null {
 export function strictIsoDate(v: unknown): string | null {
   const s = typeof v === 'string' ? v.trim() : '';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
-  return Number.isNaN(new Date(`${s}T00:00:00Z`).getTime()) ? null : s;
+  // `new Date('2026-02-31')` rolls over to 3 March instead of failing, so the
+  // parse alone let impossible days through to Postgres. Round-trip instead.
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d ? s : null;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** True for a canonical 8-4-4-4-12 hex UUID (any version). */
+export function isUuid(v: unknown): v is string {
+  return typeof v === 'string' && UUID_RE.test(v);
+}
+
+/**
+ * A random v4 UUID made on the device.
+ *
+ * Lets the client name a new row before it is saved, so a retried save is the
+ * same row rather than a second copy. `crypto.randomUUID` only exists in
+ * secure contexts (https, localhost); a dev server opened over plain http on
+ * the LAN falls back to `getRandomValues`, which is available everywhere.
+ */
+export function newClientId(): string {
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+  const b = new Uint8Array(16);
+  if (c && typeof c.getRandomValues === 'function') c.getRandomValues(b);
+  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
 export function currentMonthYear(): { month: string; year: string } {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { X, Zap } from 'lucide-react'
-import { parseQuickAdd, quickAddSummary } from '@fintracker-vault/utils'
+import { localIsoDate, newClientId, parseQuickAdd, quickAddSummary } from '@fintracker-vault/utils'
 import { api } from '../api'
 import { gasDate } from '../utils'
 import type { Transaction } from '../types'
@@ -19,8 +19,12 @@ import type { Transaction } from '../types'
  * that is a screen and a tap spent on nothing.
  *
  * Saves optimistically: Enter clears the box and the row shows in the list at
- * once, while the save runs behind it. Several entries can be in flight; one
- * that fails comes back into the box with the error, so nothing is lost.
+ * once, while the save runs behind it. Several entries can be in flight. One
+ * that fails is kept by the parent (`onSubmit` rejects after storing it) with
+ * Retry / Edit / Discard, so nothing is lost even if this box has been closed.
+ * It is deliberately not put back into the box: a timed-out save may still
+ * have landed, and Enter on the restored text would save it a second time
+ * under a new id.
  *
  * The parsed split sits under the box, so what will be written
  * is visible before Enter, and the form is always one tap away for anything the
@@ -35,7 +39,6 @@ export function QuickAddBar({
   onSubmit,
   onExpand,
   onClose,
-  showStatus,
   initialText = '',
 }: {
   month: string
@@ -47,13 +50,13 @@ export function QuickAddBar({
   modes: readonly string[]
   /**
    * Persist one entry. Called with the payload for `api.addRow` and the row as
-   * it should appear in the list; resolves once the server has it.
+   * it should appear in the list — both carry the same client-made `id` — and
+   * resolves once the server has it. On failure the parent keeps the entry.
    */
   onSubmit: (payload: Record<string, unknown>, row: Transaction) => Promise<void>
   /** Hand off to the full form, prefilled with whatever parsed. */
   onExpand: (draft: Transaction) => void
   onClose: () => void
-  showStatus: (msg: string) => void
   /** Prefilled line, e.g. from a DayNest reminder link (`?quick=1&q=…`). Never saved without Enter. */
   initialText?: string
 }) {
@@ -112,7 +115,11 @@ export function QuickAddBar({
   function save() {
     if (!parsed || !ready) return
     const date = gasDate(parsed.date ?? todayIso())
+    // Named here, on the device: the optimistic row, the save and any retry
+    // all refer to this one id, and the server stores it as is.
+    const id = newClientId()
     const payload = {
+      id,
       month,
       year,
       date,
@@ -125,7 +132,7 @@ export function QuickAddBar({
       notes: '',
     }
     const row: Transaction = {
-      id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id,
       date,
       desc: payload.desc,
       a: payload.a,
@@ -134,19 +141,15 @@ export function QuickAddBar({
       m: payload.m,
       notes: '',
     }
-    const sentText = text
     // Cleared and left open at once: catching up on a few days is type, Enter,
     // type, Enter — waiting on the network between each was the whole cost.
     setText('')
     inputRef.current?.focus()
     setPending(n => n + 1)
     void onSubmit(payload, row)
-      .catch(e => {
-        // Put it back only if the box is still empty, so it never clobbers
-        // whatever is being typed now.
-        setText(cur => (cur ? cur : sentText))
-        showStatus('⚠ ' + (e instanceof Error ? e.message : 'Save failed') + ' — entry kept in the box')
-      })
+      // The parent has kept the entry and said so; it can do that even when
+      // this box is already closed, which a message from here could not.
+      .catch(() => {})
       .finally(() => setPending(n => n - 1))
   }
 
@@ -214,8 +217,5 @@ export function QuickAddBar({
 
 /** Local time. `toISOString()` is UTC and reads as yesterday until 05:30 IST. */
 function todayIso(): string {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-    d.getDate(),
-  ).padStart(2, '0')}`
+  return localIsoDate()
 }

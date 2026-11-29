@@ -143,11 +143,13 @@ export default function App({ Component, pageProps }: AppProps) {
       }
       const target = pathByModule[id] || '/monthly?tab=dash'
       try {
-        void router.prefetch(target)
+        router.prefetch(target).catch(() => {
+          /* offline or a stale build: the click still navigates */
+        })
       } catch {
         /* invalid href */
       }
-      void router.push(target)
+      void router.push(target).catch(() => {})
     },
     [router, lendingSheet],
   )
@@ -207,7 +209,9 @@ export default function App({ Component, pageProps }: AppProps) {
       for (const p of paths) {
         if (cancelled) return
         try {
-          void router.prefetch(p)
+          router.prefetch(p).catch(() => {
+            /* offline or a stale build: the click still navigates */
+          })
         } catch {
           /* invalid href */
         }
@@ -234,11 +238,13 @@ export default function App({ Component, pageProps }: AppProps) {
       const p = path.trim()
       if (!p) return
       try {
-        void router.prefetch(p)
+        router.prefetch(p).catch(() => {
+          /* offline or a stale build: the click still navigates */
+        })
       } catch {
         /* invalid href */
       }
-      void router.push(p)
+      void router.push(p).catch(() => {})
     },
     [router],
   )

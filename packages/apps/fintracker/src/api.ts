@@ -2,6 +2,7 @@ import { Budget, BudgetEntry, MonthRef, OpeningBal, Transaction } from './types'
 import type { FintrackerPrefs } from './expenseCycle';
 import { API_URL } from './constants';
 import { normalizeLendingSheetSlug } from './lib/lendingSheetSlug';
+import { isUuid, newClientId } from '@fintracker-vault/utils';
 
 type ApiResponse<T> = { ok: true; data: T; traceId?: string; debug?: Record<string, unknown> } | { ok: false; error: string; traceId?: string };
 
@@ -14,25 +15,70 @@ function generateTraceId() {
 }
 
 /**
- * Reads give up after this long. On a phone resuming from the background the
- * first request can stall instead of failing; without a cap the page spins
- * forever. Writes are not capped: a POST that "times out" may still have saved,
- * and a retry would then duplicate it.
+ * Requests give up after this long. On a phone resuming from the background
+ * the first request can stall instead of failing; without a cap the page (or
+ * a save) spins forever.
+ *
+ * Writes are capped too. A write that "times out" may still have saved, so
+ * the message says so; only `addRow`, which the server de-duplicates by the
+ * id the client sends, is retried automatically.
  */
 const READ_TIMEOUT_MS = 20000
+const WRITE_TIMEOUT_MS = 20000
+/** Broker syncs call out to third parties and can legitimately take a while. */
+const SYNC_TIMEOUT_MS = 90000
+
+const READ_TIMEOUT_MESSAGE = 'Request timed out — check your connection and try again.'
+const WRITE_TIMEOUT_MESSAGE =
+  'No reply from the server in 20 seconds — it may or may not have saved. Check your connection, then check the list before trying again.'
 
 /**
- * Run a read (request AND body) under one timeout. The body read is inside the
- * window so a stalled download is caught too, and the timer is always cleared.
+ * An API failure, with what a caller needs to decide whether trying again is
+ * safe: no answer at all (timeout, network) or a server error (5xx) is worth
+ * one more go; a refusal (4xx) will only be refused again.
  */
-async function withReadTimeout<T>(run: (signal: AbortSignal | undefined) => Promise<T>): Promise<T> {
+export class ApiError extends Error {
+  status?: number
+  traceId?: string
+  /** True when the request may never have reached the server, or the server failed. */
+  retryable: boolean
+  constructor(message: string, opts: { status?: number; traceId?: string; retryable?: boolean } = {}) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = opts.status
+    this.traceId = opts.traceId
+    this.retryable = opts.retryable ?? false
+  }
+}
+
+function isRetryable(e: unknown): boolean {
+  if (e instanceof ApiError) return e.retryable
+  // `fetch` rejects with a TypeError ("Failed to fetch") when nothing came back.
+  return e instanceof TypeError
+}
+
+/**
+ * Run a request (request AND body) under one timeout. The body read is inside
+ * the window so a stalled download is caught too, and the timer is always
+ * cleared.
+ */
+async function withTimeout<T>(
+  run: (signal: AbortSignal | undefined) => Promise<T>,
+  ms: number = READ_TIMEOUT_MS,
+  message: string = READ_TIMEOUT_MESSAGE,
+): Promise<T> {
   const ctrl = typeof AbortController === 'undefined' ? null : new AbortController()
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), READ_TIMEOUT_MS) : undefined
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : undefined
   try {
     return await run(ctrl?.signal)
   } catch (e) {
     if (e instanceof Error && e.name === 'AbortError') {
-      throw new Error('Request timed out — check your connection and try again.')
+      throw new ApiError(message, { retryable: true })
+    }
+    // `fetch` itself rejects with a TypeError ("Failed to fetch", "Load
+    // failed") when no response came back at all.
+    if (e instanceof TypeError) {
+      throw new ApiError("Couldn't reach the server — check your connection and try again.", { retryable: true })
     }
     throw e
   } finally {
@@ -40,21 +86,33 @@ async function withReadTimeout<T>(run: (signal: AbortSignal | undefined) => Prom
   }
 }
 
+function withReadTimeout<T>(run: (signal: AbortSignal | undefined) => Promise<T>): Promise<T> {
+  return withTimeout(run)
+}
+
 async function parseResponse<T>(res: Response): Promise<T> {
   const text = await res.text();
   if (text.trim().startsWith('<')) {
     const isLoginPage = text.includes('accounts.google.com');
-    throw new Error(
+    throw new ApiError(
       isLoginPage
         ? 'Received a sign-in page instead of API JSON — sign in to the app and ensure /api routes are reachable.'
         : 'Unexpected HTML from API — check NEXT_PUBLIC_API_URL, server logs, and DATABASE_URL.',
+      { status: res.status, retryable: res.status >= 500 },
     );
   }
-  const json: ApiResponse<T> = JSON.parse(text);
+  let json: ApiResponse<T>;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // A plain-text error page (a crash before the handler could answer).
+    throw new ApiError(`Server error (${res.status}) — try again in a moment.`, {
+      status: res.status,
+      retryable: res.status >= 500 || res.status === 0,
+    });
+  }
   if (!json.ok) {
-    const err = new Error(json.error) as Error & { traceId?: string };
-    err.traceId = json.traceId;
-    throw err;
+    throw new ApiError(json.error, { status: res.status, traceId: json.traceId, retryable: res.status >= 500 });
   }
   if (DEBUG) {
     const msg: any = { traceId: json.traceId };
@@ -89,24 +147,65 @@ async function get<T>(
   )
 }
 
-async function post<T>(body: Record<string, unknown>): Promise<T> {
+async function post<T>(body: Record<string, unknown>, opts: { timeoutMs?: number } = {}): Promise<T> {
   const traceId = generateTraceId();
   const payload = {
     ...body,
     traceId,
     ...(DEBUG && { debug: true }),
   };
-  const res = await fetch(BASE, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(payload),
-    redirect: 'follow',
-  });
-  const data = await parseResponse<T>(res);
-  return data;
+  return await withTimeout(
+    async signal =>
+      parseResponse<T>(
+        await fetch(BASE, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify(payload),
+          redirect: 'follow',
+          signal,
+        }),
+      ),
+    opts.timeoutMs ?? WRITE_TIMEOUT_MS,
+    WRITE_TIMEOUT_MESSAGE,
+  );
+}
+
+const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+/**
+ * Save a new transaction, retrying once if there was no answer or the server
+ * failed.
+ *
+ * Safe to retry because the row is named here, on the device: the server
+ * inserts with `ON CONFLICT (id) DO NOTHING`, so a first attempt that did land
+ * makes the second a no-op that returns the same id. Callers that keep a draft
+ * (quick add, the form) pass their own `id` so a later manual retry is the same
+ * row too.
+ */
+async function addRowIdempotent(p: Record<string, unknown>): Promise<string> {
+  const id = isUuid(p.id) ? p.id : newClientId();
+  const body = { action: 'addRow', ...p, id };
+  try {
+    return await post<string>(body);
+  } catch (e) {
+    if (!isRetryable(e)) throw e;
+    await sleep(800);
+    return await post<string>(body);
+  }
+}
+
+/** `exportData`: rows as stored, grouped by module. Only the shape the client reads is typed. */
+export interface ExportPayload {
+  format: 'fintracker-export'
+  version: number
+  exportedAt: string
+  org: { id: string; name: string }
+  counts: Record<string, number>
+  transactions: import('./lib/exportData').ExportTxnRow[]
+  [section: string]: unknown
 }
 
 export interface InitData {
@@ -399,16 +498,23 @@ export type CreditSourcePayload = {
 
 async function restJson<T>(path: string, init?: RequestInit): Promise<T> {
   const url = new URL(path, window.location.origin).toString();
-  const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...init });
-  const text = await res.text();
-  if (text.trim().startsWith('<')) {
-    throw new Error('Unexpected HTML from API');
-  }
-  const json = JSON.parse(text) as ApiResponse<T>;
-  if (!json.ok) {
-    throw new Error(json.error);
-  }
-  return json.data;
+  const isWrite = Boolean(init?.method && init.method.toUpperCase() !== 'GET');
+  return await withTimeout(
+    async signal => {
+      const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...init, signal });
+      const text = await res.text();
+      if (text.trim().startsWith('<')) {
+        throw new Error('Unexpected HTML from API');
+      }
+      const json = JSON.parse(text) as ApiResponse<T>;
+      if (!json.ok) {
+        throw new Error(json.error);
+      }
+      return json.data;
+    },
+    isWrite ? WRITE_TIMEOUT_MS : READ_TIMEOUT_MS,
+    isWrite ? WRITE_TIMEOUT_MESSAGE : READ_TIMEOUT_MESSAGE,
+  );
 }
 
 export interface VaultSettings {
@@ -592,7 +698,9 @@ export const api = {
   getDashboardSummary: (month: string, year: string, months = 6) =>
     get<DashboardSummary>('summary', { month, year, months: String(months) }),
   getData:       (month: string, year: string)  => get<Transaction[]>('getData', { month, year }),
-  addRow:        (p: Record<string, unknown>)   => post<string>({ action: 'addRow', ...p }),
+  /** Everything FinTracker holds for the active org (see `exportData` on the server). */
+  exportData:    () => get<ExportPayload>('exportData'),
+  addRow:        (p: Record<string, unknown>)   => addRowIdempotent(p),
   updateRow:     (p: Record<string, unknown>)   => post<boolean>({ action: 'updateRow', ...p }),
   deleteRow:     (month: string, year: string, id: string) => post<boolean>({ action: 'deleteRow', month, year, id }),
   saveBudget:        (budgets: Budget, opts?: { monthYear?: string; month?: string; year?: string }) =>
@@ -678,19 +786,21 @@ export const api = {
   addCashLoanHistory:    (p: Record<string, unknown>) => post<string>({ module: 'loans', action: 'addHistory', type: 'cash', ...p }),
   updateCashLoanHistory: (p: Record<string, unknown>) => post<boolean>({ module: 'loans', action: 'updateHistory', type: 'cash', ...p }),
   deleteCashLoanHistory: (id: string)                 => post<boolean>({ module: 'loans', action: 'deleteHistory', type: 'cash', id }),
-  getProfile: async () => {
-    const res = await fetch(`${new URL('/api/profile', window.location.origin)}`, {
-      credentials: 'same-origin',
-      cache: 'no-store',
-    });
-    const text = await res.text();
-    const json = JSON.parse(text) as ApiResponse<ProfileData>;
-    if (!json.ok) {
-      const err = new Error((json as { error?: string }).error || 'Profile request failed');
-      throw err;
-    }
-    return json.data;
-  },
+  getProfile: () =>
+    withReadTimeout(async signal => {
+      const res = await fetch(`${new URL('/api/profile', window.location.origin)}`, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal,
+      });
+      const text = await res.text();
+      const json = JSON.parse(text) as ApiResponse<ProfileData>;
+      if (!json.ok) {
+        const err = new Error((json as { error?: string }).error || 'Profile request failed');
+        throw err;
+      }
+      return json.data;
+    }),
 
   getAccountsList: () => restJson<AccountRow[]>('/api/accounts-list'),
 
@@ -855,14 +965,14 @@ export const api = {
   /** @deprecated Use disconnectIntegration('upstox') */
   clearUpstoxAuth: () => post<boolean>({ module: 'integrations', action: 'disconnect', provider: 'upstox' }),
   getStocks:      ()                           => get<RawHolding[]>('getHoldings', { module: 'stocks' }),
-  syncStocks:     ()                           => post<{ count: number; syncedAt?: string; providers?: string[] }>({ module: 'stocks', action: 'sync' }),
+  syncStocks:     ()                           => post<{ count: number; syncedAt?: string; providers?: string[] }>({ module: 'stocks', action: 'sync' }, { timeoutMs: SYNC_TIMEOUT_MS }),
   getMutualFunds: ()                           => get<RawHolding[]>('getHoldings', { module: 'mutualfunds' }),
-  syncMutualFunds: ()                          => post<{ count: number; syncedAt?: string; providers?: string[] }>({ module: 'mutualfunds', action: 'sync' }),
+  syncMutualFunds: ()                          => post<{ count: number; syncedAt?: string; providers?: string[] }>({ module: 'mutualfunds', action: 'sync' }, { timeoutMs: SYNC_TIMEOUT_MS }),
   syncPortfolio: () =>
     post<{
       stocks: { count: number; syncedAt: string; providers: string[] }
       mutualFunds: { count: number; syncedAt: string; providers: string[] }
-    }>({ module: 'integrations', action: 'syncPortfolio' }),
+    }>({ module: 'integrations', action: 'syncPortfolio' }, { timeoutMs: SYNC_TIMEOUT_MS }),
   configure:     (expensesSheetId: string, assetsSheetId?: string) => post<boolean>({ action: 'configure', expensesSheetId, assetsSheetId }),
   ensureMonth:   (month: string, year: string)  => post<boolean>({ action: 'ensureMonth', month, year }),
   gemini:        (system: string, prompt: string, forceTool?: boolean) => post<string>({ action: 'gemini', system, prompt, forceTool }),

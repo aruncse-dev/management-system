@@ -29,6 +29,11 @@ function scopedKey(name: string): string | null {
 }
 
 export function readSnapshot<T>(name: string): T | null {
+  return readSnapshotEntry<T>(name)?.data ?? null
+}
+
+/** The snapshot with the time it was written, for "showing data from …". */
+export function readSnapshotEntry<T>(name: string): { at: number; data: T } | null {
   const key = typeof window === 'undefined' ? null : scopedKey(name)
   if (!key) return null
   try {
@@ -36,7 +41,7 @@ export function readSnapshot<T>(name: string): T | null {
     if (!raw) return null
     const env = JSON.parse(raw) as Envelope<T>
     if (!env || typeof env.at !== 'number' || Date.now() - env.at > MAX_AGE_MS) return null
-    return env.data
+    return { at: env.at, data: env.data }
   } catch {
     return null
   }

@@ -32,7 +32,8 @@ type Action =
   /** Optimistic quick add: show the row before the server confirms it. */
   | { type: 'ADD_ROW'; payload: Transaction }
   | { type: 'REMOVE_ROW'; payload: string }
-  | { type: 'REPLACE_ROW_ID'; payload: { from: string; to: string } }
+  /** The server has the row: no longer pending, and (if it ever differs) its server id. */
+  | { type: 'CONFIRM_ROW'; payload: { from: string; to: string } }
   | { type: 'SET_MONTHS'; payload: MonthRef[] }
   | { type: 'SET_BUDGET'; payload: Budget }
   | { type: 'SET_OPENING_BAL'; payload: OpeningBal }
@@ -47,7 +48,7 @@ type Action =
 const { month, year } = currentMonthYear();
 
 const initial: AppState = {
-  month, year, navigated: false, rows: [], budget: [], openingBal: {},
+  month, year, navigated: false, rows: [], pendingIds: [], budget: [], openingBal: {},
   months: [], fintracker: { ...DEFAULT_FINTRACKER_PREFS, expenseCycle: { ...DEFAULT_FINTRACKER_PREFS.expenseCycle } },
   currency: 'INR', roundOff: true,
   loading: true, txnPage: 1, filter: 'All', catFilter: '', search: '',
@@ -75,18 +76,38 @@ function reducer(state: AppState, action: Action): AppState {
       };
     case 'SET_ROWS': {
       // Rows still saving (quick add) are not on the server yet; a reload that
-      // started before they landed must not wipe them from the list.
-      const saving = state.rows.filter(r => r.id.startsWith('pending-'));
+      // started before they landed must not wipe them from the list. The id is
+      // the one the server will store, so once the reload does include a row
+      // the server copy wins and there is never a duplicate.
+      const fresh = new Set(action.payload.map(r => r.id));
+      const pending = new Set(state.pendingIds);
+      const saving = state.rows.filter(r => pending.has(r.id) && !fresh.has(r.id));
       const rows = [...saving, ...action.payload.map(r => ({ ...r, _k: dateKey(r.date) }))];
       return { ...state, rows: rows.sort((a,b) => (b._k||0)-(a._k||0)) };
     }
     case 'ADD_ROW': {
       const r = { ...action.payload, _k: dateKey(action.payload.date) };
-      return { ...state, rows: [r, ...state.rows].sort((a, b) => (b._k || 0) - (a._k || 0)) };
+      return {
+        ...state,
+        rows: [r, ...state.rows.filter(x => x.id !== r.id)].sort((a, b) => (b._k || 0) - (a._k || 0)),
+        pendingIds: [...state.pendingIds.filter(id => id !== r.id), r.id],
+      };
     }
-    case 'REMOVE_ROW':      return { ...state, rows: state.rows.filter(r => r.id !== action.payload) };
-    case 'REPLACE_ROW_ID':
-      return { ...state, rows: state.rows.map(r => (r.id === action.payload.from ? { ...r, id: action.payload.to } : r)) };
+    case 'REMOVE_ROW':
+      return {
+        ...state,
+        rows: state.rows.filter(r => r.id !== action.payload),
+        pendingIds: state.pendingIds.filter(id => id !== action.payload),
+      };
+    case 'CONFIRM_ROW': {
+      const { from, to } = action.payload;
+      // A reload may already hold the server copy under `to`; keep just one.
+      const rows =
+        from === to
+          ? state.rows
+          : state.rows.filter(r => r.id !== to).map(r => (r.id === from ? { ...r, id: to } : r));
+      return { ...state, rows, pendingIds: state.pendingIds.filter(id => id !== from) };
+    }
     case 'SET_MONTHS':      return { ...state, months: action.payload };
     case 'SET_BUDGET': {
       const budget = coerceBudget(action.payload);

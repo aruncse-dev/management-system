@@ -13,13 +13,77 @@ export function fd(s: string) {
   return m ? parseInt(m[1]) + ' ' + m[2] : s
 }
 
+/** Days in a 1-based month, leap years included. */
+function daysInMonth(year: number, month1: number): number {
+  return new Date(Date.UTC(year, month1, 0)).getUTCDate()
+}
+
+/**
+ * `DD-MMM-YY` → `yyyy-mm-dd`, or `''` when it is not a real calendar date.
+ *
+ * The day used to be taken on trust, so `31-Feb-26` became `2026-02-31` and
+ * reached Postgres, which rejected it with a bare 500 instead of a 400 the
+ * form could show.
+ */
 export function isoDate(s: string) {
   if (!s) return ''
-  const m = s.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2})$/)
+  const m = s.trim().match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2})$/)
   if (!m) return ''
   const mo = (MNS as readonly string[]).indexOf(m[2])
   if (mo < 0) return ''
-  return `20${m[3]}-${String(mo + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`
+  const year = 2000 + parseInt(m[3], 10)
+  const day = parseInt(m[1], 10)
+  if (day < 1 || day > daysInMonth(year, mo + 1)) return ''
+  return `${year}-${String(mo + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+/**
+ * The owner's time zone. The server runs in UTC (Vercel), so "today" taken
+ * from the server clock is yesterday until 05:30 IST — which filed early
+ * morning entries and defaults under the wrong day, and on an anchor day,
+ * the wrong cycle.
+ */
+export const APP_TIME_ZONE = 'Asia/Kolkata'
+
+/** Calendar parts of `at` as seen in `timeZone`. */
+export function zonedParts(timeZone: string, at: Date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+    hourCycle: 'h23',
+  }).formatToParts(at)
+  const get = (t: string) => Number(parts.find(p => p.type === t)?.value ?? 0)
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: get('hour') % 24,
+    minute: get('minute'),
+    second: get('second'),
+  }
+}
+
+/** Today in India as `yyyy-mm-dd`, whatever the server's own zone. */
+export function istIsoDate(at: Date = new Date()): string {
+  const p = zonedParts(APP_TIME_ZONE, at)
+  return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`
+}
+
+/**
+ * A `Date` whose *local* fields read as the current wall clock in India.
+ *
+ * For server code that hands "now" to helpers which work in local calendar
+ * days (`parseLocalDate`, `toIsoDate`): on a UTC server those would otherwise
+ * count days from the UTC date.
+ */
+export function istNow(at: Date = new Date()): Date {
+  const p = zonedParts(APP_TIME_ZONE, at)
+  return new Date(p.year, p.month - 1, p.day, p.hour, p.minute, p.second)
 }
 
 /**
@@ -215,17 +279,15 @@ export function acctFlows(
  * month — which is why `anchorDay` is optional rather than required.
  */
 export function currentMonthYear(prefs?: { expenseCycle: { mode: string; anchorDay: number } }) {
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
-  const now = new Date()
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    year: 'numeric',
-    month: 'numeric',
-    day: 'numeric',
-  }).formatToParts(now)
-  const day = Number(parts.find(p => p.type === 'day')!.value)
-  const month = Number(parts.find(p => p.type === 'month')!.value) - 1
-  const year = Number(parts.find(p => p.type === 'year')!.value)
+  // In the browser, the device's own zone (where the user is). On the server
+  // the process zone is UTC on Vercel, which is not where anyone using this
+  // is, so it reads the day in India instead.
+  const tz =
+    typeof window === 'undefined' ? APP_TIME_ZONE : Intl.DateTimeFormat().resolvedOptions().timeZone
+  const p = zonedParts(tz)
+  const day = p.day
+  const month = p.month - 1
+  const year = p.year
   // In `regular` mode the label *is* the calendar month, so nothing rolls over.
   if (prefs && prefs.expenseCycle.mode !== 'custom') return { month: MNS[month], year: String(year) }
   // 29-31 cannot be an anchor: the cycle would build dates like 2026-02-31,

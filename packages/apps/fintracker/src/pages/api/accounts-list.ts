@@ -5,6 +5,7 @@ import type { FtSessionData } from '@fintracker-vault/auth'
 import { paymentSources, getDb } from '@fintracker-vault/db'
 import { dbApiErrorMessage } from '../../lib/dbApiErrorMessage'
 import { getSessionOptions } from '../../lib/session'
+import { NO_ORG_MESSAGE, resolveActiveOrgId } from '../../lib/orgScope'
 import { cascadePaymentSourceRename, countPaymentSourceReferences, paymentSourceNameTaken } from '../../lib/paymentSourceReferences'
 
 type ApiOk<T> = { ok: true; data: T }
@@ -83,7 +84,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   try {
     const session = await getIronSession<FtSessionData>(req, res, getSessionOptions())
     if (!session.email) return fail(res, 401, 'Unauthorized')
-    const orgId = typeof session.activeOrgId === 'string' && session.activeOrgId.trim() ? session.activeOrgId : null
+    // Membership-checked, with the user's default org as fallback; never the
+    // raw session value or a null-org bucket (see `resolveActiveOrgId`).
+    const orgId = await resolveActiveOrgId(session.email, session.activeOrgId)
+    if (!orgId) return fail(res, 403, NO_ORG_MESSAGE)
     const db = getDb()
 
     if (req.method === 'GET') {

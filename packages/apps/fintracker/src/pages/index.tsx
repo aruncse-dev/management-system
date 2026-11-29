@@ -48,7 +48,11 @@ export default function HomePage() {
       writeMenuCache(pr.data?.activeOrgId ?? null, menu)
       const path = firstMenuPathFromRows(menu)
       void router.replace(path ?? '/settings')
-    })()
+    })().catch(() => {
+      // Offline or a cold start that failed: stay on this page rather than
+      // leaving an unhandled rejection behind.
+      if (!cancelled) setWaitingForMenu(false)
+    })
     return () => {
       cancelled = true
     }

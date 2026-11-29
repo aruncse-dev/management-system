@@ -3,7 +3,9 @@ import { and, desc, eq, inArray, isNull, lte, gte, ne, notInArray, or } from 'dr
 import type { FtSessionData } from '@fintracker-vault/auth'
 import type { Transaction } from '../types'
 import { MNS } from '../config'
-import { currentMonthYear, isoDate } from '../utils'
+import { currentMonthYear, istIsoDate, istNow } from '../utils'
+import { readTxnInput } from './txnInput'
+import { NO_ORG_MESSAGE, resolveActiveOrgId } from './orgScope'
 import { budgetAppliesToLabelMonth, cycleMonthYearForDate, parseFintrackerPrefs } from '../expenseCycle'
 import {
   getDb,
@@ -37,8 +39,6 @@ import {
   getIntegrationProviderBySlug,
   integrationHasCredentials,
   resolveIntegrationProviderCredentials,
-  listOrgsForUserEmail,
-  users,
   getIncomeExpenseTrend,
   getDerivedMonthlyIncome,
   getAccountBalances,
@@ -48,7 +48,7 @@ import {
   getLoanOutstanding,
   type CycleRange,
 } from '@fintracker-vault/db'
-import { buildCycleRanges, closeAllWithin, planPayoff, DEFAULT_USD_TO_INR, BILLING_CYCLES, parseBillingCycle, moneyAmount, reqText, strictIsoDate } from '@fintracker-vault/utils'
+import { buildCycleRanges, closeAllWithin, planPayoff, DEFAULT_USD_TO_INR, BILLING_CYCLES, parseBillingCycle, moneyAmount, reqText, strictIsoDate, isUuid } from '@fintracker-vault/utils'
 import { normalizeLendingSheetSlug } from './lendingSheetSlug'
 import {
   loadSavingsAccountLookup,
@@ -77,25 +77,40 @@ import {
 
 const BUDGET_SCOPE_KEY = '__global__'
 
-type BudgetScope = { mode: 'org'; orgId: string } | { mode: 'legacy' }
+type Db = ReturnType<typeof getDb>
+/** The handle inside `db.transaction(async (tx) => …)`. */
+type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
+/** Helpers that only read or write rows run on either, so they can join a transaction. */
+type DbOrTx = Db | Tx
 
-async function resolveBudgetScope(email: string, sessionOrgId: string | undefined): Promise<BudgetScope> {
-  const oid = sessionOrgId?.trim()
-  if (!oid) return { mode: 'legacy' }
-  const orgs = await listOrgsForUserEmail(email)
-  if (!orgs.some((o) => o.id === oid)) return { mode: 'legacy' }
-  return { mode: 'org', orgId: oid }
+/**
+ * The org every read and write in this request is confined to.
+ *
+ * There used to be a second, "legacy" mode: with no active org, or one the
+ * user is not a member of, every query fell back to `org_id IS NULL` — a
+ * bucket shared by everyone in the same situation. Every real row has an org,
+ * so that bucket could only ever be wrong to read from or write to. Now there
+ * is only an org, or a refusal.
+ */
+type BudgetScope = { mode: 'org'; orgId: string }
+
+/**
+ * The session's org if the user still belongs to it, else their default org —
+ * the same choice sign-in makes (`applyDefaultOrgToSession`: first active
+ * membership by name) — else null, which the dispatcher turns into a 403.
+ */
+async function resolveBudgetScope(email: string, sessionOrgId: string | undefined): Promise<BudgetScope | null> {
+  const orgId = await resolveActiveOrgId(email, sessionOrgId)
+  return orgId ? { mode: 'org', orgId } : null
 }
 
 function budgetRowsBaseWhere(scope: BudgetScope) {
-  if (scope.mode === 'org') return eq(budget.orgId, scope.orgId)
-  return isNull(budget.orgId)
+  return eq(budget.orgId, scope.orgId)
 }
 
 /** WHERE clause for org-scoped data filtering (no user_email, only org_id). */
 function whereOrgFilter(table: any, scope: BudgetScope) {
-  if (scope.mode === 'org') return eq(table.orgId, scope.orgId)
-  return isNull(table.orgId)
+  return eq(table.orgId, scope.orgId)
 }
 
 function normalizeBudgetMonthYearKey(raw: string): string | null {
@@ -410,6 +425,24 @@ function loanRepaymentTable(kind: LoanRefKind) {
   return emiLoanRepayments
 }
 
+/**
+ * Everything that hangs off a loan, removed with it. Run inside the same
+ * transaction as the loan's own delete.
+ *
+ * Mirrors what subscription delete does. There are no foreign keys, so a
+ * deleted loan used to leave its repayments behind, and every transaction
+ * still pointing at it re-created a repayment for the dead loan on its next
+ * save. Transactions are unlinked, never deleted: the money did move.
+ */
+async function deleteLoanDependents(tx: Tx, scope: BudgetScope, kind: LoanRefKind, loanId: string): Promise<void> {
+  await tx
+    .update(transactions)
+    .set({ refKind: null, refId: null })
+    .where(and(whereOrgFilter(transactions, scope), eq(transactions.refKind, kind), eq(transactions.refId, loanId)))
+  const table = loanRepaymentTable(kind)
+  await tx.delete(table).where(and(whereOrgFilter(table, scope), eq(table.loanId, loanId)))
+}
+
 function readRefFromBody(body: Record<string, unknown>): { refKind: string | null; refId: string | null } {
   const kindRaw = typeof body.refKind === 'string' ? body.refKind.trim() : ''
   const idRaw = typeof body.refId === 'string' ? body.refId.trim() : ''
@@ -450,7 +483,7 @@ export function transactionIdFromMirrorId(id: unknown): string | null {
  * A no-op for an id that is not a mirror, so callers can pass any row id.
  */
 async function unlinkMirrorSource(
-  db: ReturnType<typeof getDb>,
+  db: DbOrTx,
   scope: BudgetScope,
   rowId: unknown,
 ): Promise<void> {
@@ -493,7 +526,7 @@ async function unlinkMirrorSource(
  * monthly balances, so mirroring them would count the same money twice.
  */
 async function resolveSavingsTransferTarget(
-  db: ReturnType<typeof getDb>,
+  db: DbOrTx,
   scope: BudgetScope,
   typeStr: string,
   transferTo: string | null,
@@ -540,7 +573,7 @@ async function resolveSavingsTransferTarget(
  * premium can be typed in vault instead.
  */
 async function scheduledAmountFor(
-  db: ReturnType<typeof getDb>,
+  db: DbOrTx,
   scope: BudgetScope,
   kind: string,
   refId: string,
@@ -585,7 +618,7 @@ async function scheduledAmountFor(
 }
 
 async function syncTransactionMirror(
-  db: ReturnType<typeof getDb>,
+  db: DbOrTx,
   scope: BudgetScope,
   orgId: string | null,
   opts: {
@@ -754,27 +787,6 @@ function rowFromDb(r: typeof transactions.$inferSelect): Transaction {
   }
 }
 
-async function loadUserSettingsRow(db: ReturnType<typeof getDb>, email: string) {
-  const [u] = await db.select().from(users).where(eq(users.email, email)).limit(1)
-  return u ?? null
-}
-
-async function mergeUserSettings(
-  db: ReturnType<typeof getDb>,
-  email: string,
-  patch: Record<string, unknown>,
-): Promise<void> {
-  const u = await loadUserSettingsRow(db, email)
-  const prev = (u?.settings && typeof u.settings === 'object' ? u.settings : {}) as Record<string, unknown>
-  await db
-    .update(users)
-    .set({
-      settings: { ...prev, ...patch },
-      updatedAt: new Date(),
-    })
-    .where(eq(users.email, email))
-}
-
 /** `YYYY-MM` cycle label for a stored ISO date under the scope's current anchor. */
 async function cycleLabelForIsoDate(
   db: ReturnType<typeof getDb>,
@@ -789,20 +801,15 @@ async function cycleLabelForIsoDate(
 
 async function loadFintrackerSettingsJson(
   db: ReturnType<typeof getDb>,
-  email: string,
+  _email: string,
   scope: BudgetScope,
 ): Promise<Record<string, unknown>> {
-  if (scope.mode === 'org') {
-    const [row] = await db
-      .select({ settings: organizations.settings })
-      .from(organizations)
-      .where(eq(organizations.id, scope.orgId))
-      .limit(1)
-    const s = row?.settings
-    return (s && typeof s === 'object' ? s : {}) as Record<string, unknown>
-  }
-  const u = await loadUserSettingsRow(db, email)
-  const s = u?.settings
+  const [row] = await db
+    .select({ settings: organizations.settings })
+    .from(organizations)
+    .where(eq(organizations.id, scope.orgId))
+    .limit(1)
+  const s = row?.settings
   return (s && typeof s === 'object' ? s : {}) as Record<string, unknown>
 }
 
@@ -828,15 +835,11 @@ async function mergeOrgSettings(
 
 async function mergeFintrackerSettings(
   db: ReturnType<typeof getDb>,
-  email: string,
+  _email: string,
   scope: BudgetScope,
   patch: Record<string, unknown>,
 ): Promise<void> {
-  if (scope.mode === 'org') {
-    await mergeOrgSettings(db, scope.orgId, patch)
-  } else {
-    await mergeUserSettings(db, email, patch)
-  }
+  await mergeOrgSettings(db, scope.orgId, patch)
 }
 
 async function computeMonths(db: ReturnType<typeof getDb>, scope: BudgetScope) {
@@ -859,7 +862,8 @@ async function computeMonths(db: ReturnType<typeof getDb>, scope: BudgetScope) {
     if (r.k && r.k !== BUDGET_SCOPE_KEY) keySet.add(r.k)
   }
 
-  const now = new Date()
+  // India's calendar month, not the server's (UTC) one.
+  const now = istNow()
   for (let i = 0; i < 24; i++) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
     keySet.add(monthYearKey(MNS[d.getMonth()], String(d.getFullYear())))
@@ -909,11 +913,19 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
     return fail(res, 401, 'Unauthorized', traceId)
   }
   const em = emailRaw.toLowerCase()
-  const budgetScope = await resolveBudgetScope(em, session.activeOrgId)
-  /** Use resolved org scope for writes (ignores stale `activeOrgId` when user is not a member). */
-  const scopeOrgId = budgetScope.mode === 'org' ? budgetScope.orgId : null
 
   try {
+    // Inside the try: on a cold start this is the first query, and a DB error
+    // here used to escape as Next's plain-text 500, which the client then
+    // failed to parse as JSON.
+    const resolvedScope = await resolveBudgetScope(em, session.activeOrgId)
+    if (!resolvedScope) {
+      return fail(res, 403, NO_ORG_MESSAGE, traceId)
+    }
+    const budgetScope: BudgetScope = resolvedScope
+    /** Every write is stamped with the resolved org, never a stale session value. */
+    const scopeOrgId: string = budgetScope.orgId
+
     if (req.method === 'GET') {
       const action = typeof req.query.action === 'string' ? req.query.action : ''
       const mod = typeof req.query.module === 'string' ? req.query.module : ''
@@ -1440,6 +1452,136 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
         )
       }
 
+      if (action === 'exportData') {
+        // Everything FinTracker holds for the active org, as stored, so the
+        // owner has a copy that does not depend on this app or this database.
+        // Read-only, and every table is filtered to the resolved org — never
+        // the session's raw value. Insurance policies are the vault's and are
+        // left to it; their premiums mirrored from here are included.
+        const scoped = <T extends { orgId: unknown }>(table: T) => whereOrgFilter(table, budgetScope)
+        const [
+          txnRows,
+          budgetRows,
+          sourceRows,
+          lendingRows,
+          jewelLoanRows,
+          jewelRepayRows,
+          cashLoanRows,
+          cashRepayRows,
+          emiLoanRows,
+          emiRepayRows,
+          savingsRows,
+          goldItemRows,
+          goldLendRows,
+          goldResourceRows,
+          goldHistoryRows,
+          subscriptionRows,
+          chargeRows,
+          otherInvRows,
+          otherInvTxnRows,
+          stockRows,
+          fundRows,
+          premiumRows,
+          settingsBlob,
+        ] = await Promise.all([
+          db.select().from(transactions).where(scoped(transactions)).orderBy(transactions.date, transactions.id),
+          db.select().from(budget).where(budgetRowsBaseWhere(budgetScope)),
+          db.select().from(paymentSources).where(scoped(paymentSources)),
+          db.select().from(lending).where(scoped(lending)).orderBy(lending.date),
+          db.select().from(jewelLoans).where(scoped(jewelLoans)),
+          db.select().from(jewelLoanRepayments).where(scoped(jewelLoanRepayments)),
+          db.select().from(cashLoans).where(scoped(cashLoans)),
+          db.select().from(cashLoanRepayments).where(scoped(cashLoanRepayments)),
+          db.select().from(emiLoans).where(scoped(emiLoans)),
+          db.select().from(emiLoanRepayments).where(scoped(emiLoanRepayments)),
+          db.select().from(savings).where(scoped(savings)).orderBy(savings.date),
+          db.select().from(goldItems).where(scoped(goldItems)),
+          db.select().from(goldLends).where(scoped(goldLends)),
+          db.select().from(goldResources).where(scoped(goldResources)),
+          db.select().from(goldHistory).where(scoped(goldHistory)),
+          db.select().from(subscriptions).where(scoped(subscriptions)),
+          db.select().from(subscriptionCharges).where(scoped(subscriptionCharges)),
+          db.select().from(otherInvestments).where(scoped(otherInvestments)),
+          db.select().from(otherInvestmentTxns).where(scoped(otherInvestmentTxns)),
+          db.select().from(stocks).where(scoped(stocks)),
+          db.select().from(mutualFunds).where(scoped(mutualFunds)),
+          db.select().from(insurancePremiums).where(scoped(insurancePremiums)),
+          loadFintrackerSettingsJson(db, em, budgetScope),
+        ])
+        // Only the keys FinTracker itself reads and writes; the org blob can
+        // carry other apps' settings.
+        const settingsOut: Record<string, unknown> = {}
+        for (const k of [
+          'goldRate',
+          'usdToInr',
+          'currency',
+          'roundOff',
+          'openingBal',
+          'fintracker',
+          'loansSpreadsheetId',
+          'emiSheetName',
+          'expensesSheetId',
+          'assetsSheetId',
+        ]) {
+          if (settingsBlob[k] !== undefined) settingsOut[k] = settingsBlob[k]
+        }
+        const [org] = await db
+          .select({ id: organizations.id, name: organizations.name })
+          .from(organizations)
+          .where(eq(organizations.id, budgetScope.orgId))
+          .limit(1)
+        return ok(
+          res,
+          {
+            format: 'fintracker-export',
+            version: 1,
+            exportedAt: new Date().toISOString(),
+            org: org ?? { id: budgetScope.orgId, name: '' },
+            counts: {
+              transactions: txnRows.length,
+              budget: budgetRows.length,
+              paymentSources: sourceRows.length,
+              lending: lendingRows.length,
+              loans: jewelLoanRows.length + cashLoanRows.length + emiLoanRows.length,
+              loanRepayments: jewelRepayRows.length + cashRepayRows.length + emiRepayRows.length,
+              savings: savingsRows.length,
+              gold: goldItemRows.length,
+              subscriptions: subscriptionRows.length,
+              subscriptionCharges: chargeRows.length,
+              otherInvestments: otherInvRows.length,
+            },
+            settings: settingsOut,
+            transactions: txnRows,
+            budget: budgetRows,
+            paymentSources: sourceRows,
+            lending: lendingRows,
+            loans: {
+              jewel: jewelLoanRows,
+              jewelRepayments: jewelRepayRows,
+              cash: cashLoanRows,
+              cashRepayments: cashRepayRows,
+              emi: emiLoanRows,
+              emiRepayments: emiRepayRows,
+            },
+            savings: savingsRows,
+            gold: {
+              items: goldItemRows,
+              lends: goldLendRows,
+              resources: goldResourceRows,
+              history: goldHistoryRows,
+            },
+            subscriptions: subscriptionRows,
+            subscriptionCharges: chargeRows,
+            otherInvestments: otherInvRows,
+            otherInvestmentTxns: otherInvTxnRows,
+            stocks: stockRows,
+            mutualFunds: fundRows,
+            insurancePremiums: premiumRows,
+          },
+          traceId,
+        )
+      }
+
       if (action === 'init') {
         const settingsBlob = await loadFintrackerSettingsJson(db, em, budgetScope)
         const initPrefs = parseFintrackerPrefs(settingsBlob)
@@ -1524,7 +1666,9 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
           getIncomeExpenseTrend(db, orgId, ranges),
           getDerivedMonthlyIncome(db, orgId, ranges.slice(0, -1)),
           getNetWorth(db, orgId, { goldRatePerGram: goldRate }),
-          getCommittedMonthlyOutflow(db, orgId, { usdToInr }),
+          // Renewal countdowns are in calendar days; count them from India's
+          // today, not the server's UTC one.
+          getCommittedMonthlyOutflow(db, orgId, { usdToInr, today: istNow() }),
           getLoanOutstanding(db, orgId),
           loadMergedBudgetForMonth(db, budgetScope, currentRange.key),
           // Opening balances live in this settings blob keyed by account name,
@@ -1734,7 +1878,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
           const type = lendingType(body.type ?? 'LEND')
           if (!type) return fail(res, 400, 'Type must be LEND or RECEIVED', traceId)
           const dateStr =
-            body.date === undefined ? new Date().toISOString().slice(0, 10) : strictIsoDate(body.date)
+            body.date === undefined ? istIsoDate() : strictIsoDate(body.date)
           if (!dateStr) return fail(res, 400, 'Date must be yyyy-mm-dd', traceId)
 
           const id = crypto.randomUUID()
@@ -1825,7 +1969,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
 
           if (action === 'addEntry') {
             const id = crypto.randomUUID()
-            const dateStr = typeof body.date === 'string' ? body.date : new Date().toISOString().slice(0, 10)
+            const dateStr = typeof body.date === 'string' ? body.date : istIsoDate()
             await db.insert(savings).values({
               id,
               orgId: scopeOrgId,
@@ -2368,7 +2512,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
           }
 
           if (!isUpdate) {
-            const dateStr = typeof body.date === 'string' ? body.date : new Date().toISOString().slice(0, 10)
+            const dateStr = typeof body.date === 'string' ? body.date : istIsoDate()
             await db.insert(goldHistory).values({
               orgId: scopeOrgId,
               id,
@@ -2418,7 +2562,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
             bank: typeof body.bank === 'string' ? body.bank : null,
             principal: String(num(body.principal as string | number)),
             rate: String(num(body.rate as string | number)),
-            startDate: String(body.start_date ?? body.startDate ?? new Date().toISOString().slice(0, 10)),
+            startDate: String(body.start_date ?? body.startDate ?? istIsoDate()),
             endDate: optionalDate(body.end_date) ?? optionalDate(body.endDate),
             paidAmount: String(num(body.paid_amount as string | number)),
             status: typeof body.status === 'string' ? body.status : 'Ongoing',
@@ -2446,14 +2590,22 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
         if (action === 'deleteEntry' && typ === 'jewel') {
           const id = typeof body.id === 'string' ? body.id : ''
           if (!id) return fail(res, 400, 'Missing id', traceId)
-          await db.transaction(async (tx) => {
+          const removed = await db.transaction(async (tx) => {
+            // Loan first, so a bad or cross-org id 404s having touched nothing.
+            const gone = await tx
+              .delete(jewelLoans)
+              .where(and(whereOrgFilter(jewelLoans, budgetScope), eq(jewelLoans.id, id)))
+              .returning({ id: jewelLoans.id })
+            if (!gone.length) return false
             // No FK: without this, items keep pointing at a loan that no longer exists.
             await tx
               .update(goldItems)
               .set({ jewelLoanId: null })
               .where(and(whereOrgFilter(goldItems, budgetScope), eq(goldItems.jewelLoanId, id)))
-            await tx.delete(jewelLoans).where(and(whereOrgFilter(jewelLoans, budgetScope), eq(jewelLoans.id, id)))
+            await deleteLoanDependents(tx, budgetScope, 'jewel_loan', id)
+            return true
           })
+          if (!removed) return fail(res, 404, 'Loan not found', traceId)
           return ok(res, true, traceId)
         }
         if (action === 'addEntry' && typ === 'cash') {
@@ -2463,7 +2615,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
             id,
             personName: String(body.person_name ?? ''),
             amountReceived: String(num(body.amount_received as string | number)),
-            startDate: String(body.start_date ?? new Date().toISOString().slice(0, 10)),
+            startDate: String(body.start_date ?? istIsoDate()),
             paidAmount: String(num(body.paid_amount as string | number)),
             status: typeof body.status === 'string' ? body.status : 'Ongoing',
           })
@@ -2487,7 +2639,16 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
         if (action === 'deleteEntry' && typ === 'cash') {
           const id = typeof body.id === 'string' ? body.id : ''
           if (!id) return fail(res, 400, 'Missing id', traceId)
-          await db.delete(cashLoans).where(and(whereOrgFilter(cashLoans, budgetScope), eq(cashLoans.id, id)))
+          const removed = await db.transaction(async (tx) => {
+            const gone = await tx
+              .delete(cashLoans)
+              .where(and(whereOrgFilter(cashLoans, budgetScope), eq(cashLoans.id, id)))
+              .returning({ id: cashLoans.id })
+            if (!gone.length) return false
+            await deleteLoanDependents(tx, budgetScope, 'cash_loan', id)
+            return true
+          })
+          if (!removed) return fail(res, 404, 'Loan not found', traceId)
           return ok(res, true, traceId)
         }
         if (action === 'addEntry' && !typ) {
@@ -2499,7 +2660,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
             bank: typeof body.bank === 'string' ? body.bank : null,
             principal: String(num(body.principal as string | number)),
             rate: String(num(body.rate as string | number)),
-            startDate: String(body.start_date ?? new Date().toISOString().slice(0, 10)),
+            startDate: String(body.start_date ?? istIsoDate()),
             tenureMonths: parseInt(String(body.tenure_months ?? 0), 10) || 0,
             emiAmount: String(num(body.emi_amount as string | number)),
             paidEmis: parseInt(String(body.paid_emis ?? 0), 10) || 0,
@@ -2530,7 +2691,16 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
         if (action === 'deleteEntry' && !typ) {
           const id = typeof body.id === 'string' ? body.id : ''
           if (!id) return fail(res, 400, 'Missing id', traceId)
-          await db.delete(emiLoans).where(and(whereOrgFilter(emiLoans, budgetScope), eq(emiLoans.id, id)))
+          const removed = await db.transaction(async (tx) => {
+            const gone = await tx
+              .delete(emiLoans)
+              .where(and(whereOrgFilter(emiLoans, budgetScope), eq(emiLoans.id, id)))
+              .returning({ id: emiLoans.id })
+            if (!gone.length) return false
+            await deleteLoanDependents(tx, budgetScope, 'emi_loan', id)
+            return true
+          })
+          if (!removed) return fail(res, 404, 'Loan not found', traceId)
           return ok(res, true, traceId)
         }
         if (action === 'addHistory' && typ === 'jewel') {
@@ -2539,7 +2709,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
             orgId: scopeOrgId,
             id,
             loanId: String(body.loan_id ?? ''),
-            date: String(body.date ?? new Date().toISOString().slice(0, 10)),
+            date: String(body.date ?? istIsoDate()),
             amount: String(num(body.amount as string | number)),
             note: typeof body.note === 'string' ? body.note : null,
           })
@@ -2575,7 +2745,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
             orgId: scopeOrgId,
             id,
             loanId: String(body.loan_id ?? ''),
-            date: String(body.date ?? new Date().toISOString().slice(0, 10)),
+            date: String(body.date ?? istIsoDate()),
             amount: String(num(body.amount as string | number)),
             note: typeof body.note === 'string' ? body.note : null,
           })
@@ -2634,7 +2804,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
             orgId: scopeOrgId,
             id,
             loanId: String(body.loan_id ?? ''),
-            date: String(body.date ?? new Date().toISOString().slice(0, 10)),
+            date: String(body.date ?? istIsoDate()),
             amount: String(num(body.amount as string | number)),
             note: typeof body.note === 'string' ? body.note : null,
           })
@@ -2675,7 +2845,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
             amount: String(amount),
             currency: typeof body.currency === 'string' ? body.currency : 'INR',
             billingCycle: cycle,
-            startDate: String(body.start_date ?? new Date().toISOString().slice(0, 10)),
+            startDate: String(body.start_date ?? istIsoDate()),
             endDate: optionalDate(body.end_date),
             autopay: Boolean(body.autopay),
             status,
@@ -2750,7 +2920,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
             orgId: scopeOrgId,
             id,
             subscriptionId,
-            date: String(body.date ?? new Date().toISOString().slice(0, 10)),
+            date: String(body.date ?? istIsoDate()),
             amount: String(amount),
             note: typeof body.note === 'string' ? body.note : null,
           })
@@ -2956,18 +3126,19 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
       }
 
       if (action === 'addRow') {
-        const dateUi = typeof body.date === 'string' ? body.date : ''
-        if (!dateUi) return fail(res, 400, 'Invalid transaction', traceId)
-        const id = crypto.randomUUID()
-        const iso = isoDate(dateUi)
-        if (!iso) return fail(res, 400, 'Invalid date', traceId)
+        const input = readTxnInput(body)
+        if (!input.ok) return fail(res, 400, input.error, traceId)
+        const { iso, amount: amt, type: typeStr, category, mode } = input.value
+        // The client names the row (a UUID made on the device) so that a save
+        // retried after a timeout or a 500 is the same row, not a second copy.
+        // Anything that is not a UUID is ignored and the server names it.
+        const id = isUuid(body.id) ? body.id.toLowerCase() : crypto.randomUUID()
         // The cycle label comes from the date, not from the month the client was
         // viewing: with a custom anchor, "today" can already belong to next
         // month's cycle, and filing it under the open view hid it from the
         // cycle its date falls in. `getData` filters on this stored label, so
         // this is the one place the anchor is applied to a transaction.
         const my = await cycleLabelForIsoDate(db, em, budgetScope, iso)
-        const typeStr = String(body.t ?? 'Expense')
         const xferTo = readTransferToFromBody(body, typeStr)
         const posted = readRefFromBody(body)
         // A savings deposit is derived from the transfer destination, not typed:
@@ -2975,110 +3146,165 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
         const savingsTarget = await resolveSavingsTransferTarget(db, budgetScope, typeStr, xferTo)
         const refKind = savingsTarget ? 'savings' : posted.refKind
         const refId = savingsTarget ?? posted.refId
-        const amt = num(body.a as string | number)
         const desc = String(body.desc ?? '')
-        await db.insert(transactions).values({
-          id,
-          orgId: scopeOrgId,
-          date: iso,
-          description: desc,
-          amount: String(amt),
-          category: String(body.c ?? ''),
-          type: typeStr,
-          mode: String(body.m ?? ''),
-          transferTo: xferTo,
-          notes: typeof body.notes === 'string' ? body.notes : '',
-          monthYear: my,
-          refKind,
-          refId,
+        const notes = typeof body.notes === 'string' ? body.notes : ''
+        // The row and its mirror commit together or not at all. They used to be
+        // two separate writes: a mirror failure returned 500 after the row was
+        // already saved, and the client's retry then saved it a second time.
+        const outcome = await db.transaction(async (tx) => {
+          const inserted = await tx
+            .insert(transactions)
+            .values({
+              id,
+              orgId: scopeOrgId,
+              date: iso,
+              description: desc,
+              amount: String(amt),
+              category,
+              type: typeStr,
+              mode,
+              transferTo: xferTo,
+              notes,
+              monthYear: my,
+              refKind,
+              refId,
+            })
+            .onConflictDoNothing({ target: transactions.id })
+            .returning({ id: transactions.id })
+          if (!inserted.length) {
+            // Already there: a retry of a save that landed. Its mirror was
+            // written with it, so nothing more to do — unless the id is in use
+            // by a different entry (or another org), which must not pass as saved.
+            const [existing] = await tx
+              .select()
+              .from(transactions)
+              .where(and(whereOrgFilter(transactions, budgetScope), eq(transactions.id, id)))
+              .limit(1)
+            const same =
+              existing &&
+              String(existing.date) === iso &&
+              Number(existing.amount) === amt &&
+              existing.type === typeStr &&
+              (existing.category ?? '') === category &&
+              (existing.mode ?? '') === mode &&
+              existing.description === desc
+            return same ? ('existing' as const) : ('conflict' as const)
+          }
+          await syncTransactionMirror(tx, budgetScope, scopeOrgId, {
+            txnId: id,
+            prevRefKind: null,
+            refKind,
+            refId,
+            isoDate: iso,
+            amount: amt,
+            note: desc,
+            type: typeStr,
+          })
+          return 'created' as const
         })
-        // The transaction is already saved; a failed mirror must not lose it.
-        await syncTransactionMirror(db, budgetScope, scopeOrgId, {
-          txnId: id,
-          prevRefKind: null,
-          refKind,
-          refId,
-          isoDate: iso,
-          amount: amt,
-          note: desc,
-          type: typeStr,
-        })
+        if (outcome === 'conflict') {
+          return fail(
+            res,
+            409,
+            'This entry was already saved with different details. Refresh the list and edit it there.',
+            traceId,
+          )
+        }
         return ok(res, id, traceId)
       }
 
       if (action === 'updateRow') {
         const id = typeof body.id === 'string' ? body.id : ''
-        const dateUi = typeof body.date === 'string' ? body.date : ''
-        if (!id || !dateUi) return fail(res, 400, 'Invalid transaction', traceId)
-        const iso = isoDate(dateUi)
-        if (!iso) return fail(res, 400, 'Invalid date', traceId)
+        if (!id) return fail(res, 400, 'Invalid transaction', traceId)
+        // `Savings` is legacy; it is only accepted below if the row already has it.
+        const input = readTxnInput(body, { allowLegacySavings: true })
+        if (!input.ok) return fail(res, 400, input.error, traceId)
+        const { iso, amount: amt, type: typeStr, category, mode } = input.value
         // Re-derived on every save so changing the date moves the row to the
         // cycle the new date belongs to (see `addRow`).
         const my = await cycleLabelForIsoDate(db, em, budgetScope, iso)
-        const typeStr = String(body.t ?? 'Expense')
         const xferTo = readTransferToFromBody(body, typeStr)
         const posted = readRefFromBody(body)
         const savingsTarget = await resolveSavingsTransferTarget(db, budgetScope, typeStr, xferTo)
         const refKind = savingsTarget ? 'savings' : posted.refKind
         const refId = savingsTarget ?? posted.refId
-        const amt = num(body.a as string | number)
         const desc = String(body.desc ?? '')
-        // Read the old ref before overwriting it: repointing a transaction has to
-        // remove the mirror from wherever it used to be.
-        const [before] = await db
-          .select({ refKind: transactions.refKind })
-          .from(transactions)
-          .where(and(whereOrgFilter(transactions, budgetScope), eq(transactions.id, id)))
-          .limit(1)
-        await db
-          .update(transactions)
-          .set({
-            date: iso,
-            description: desc,
-            amount: String(amt),
-            category: String(body.c ?? ''),
-            type: typeStr,
-            mode: String(body.m ?? ''),
-            transferTo: xferTo,
-            notes: typeof body.notes === 'string' ? body.notes : '',
-            monthYear: my,
+        const notes = typeof body.notes === 'string' ? body.notes : ''
+        const outcome = await db.transaction(async (tx) => {
+          // Read the old ref before overwriting it: repointing a transaction has
+          // to remove the mirror from wherever it used to be. Locked so a
+          // concurrent edit cannot repoint it in between.
+          const [before] = await tx
+            .select({ refKind: transactions.refKind, type: transactions.type })
+            .from(transactions)
+            .where(and(whereOrgFilter(transactions, budgetScope), eq(transactions.id, id)))
+            .limit(1)
+            .for('update')
+          // Deleted elsewhere, or never this org's: no update and, above all,
+          // no mirror — writing one here used to leave an orphan behind.
+          if (!before) return 'missing' as const
+          if (typeStr === 'Savings' && before.type !== 'Savings') return 'badType' as const
+          const updated = await tx
+            .update(transactions)
+            .set({
+              date: iso,
+              description: desc,
+              amount: String(amt),
+              category,
+              type: typeStr,
+              mode,
+              transferTo: xferTo,
+              notes,
+              monthYear: my,
+              refKind,
+              refId,
+            })
+            .where(and(whereOrgFilter(transactions, budgetScope), eq(transactions.id, id)))
+            .returning({ id: transactions.id })
+          if (!updated.length) return 'missing' as const
+          await syncTransactionMirror(tx, budgetScope, scopeOrgId, {
+            txnId: id,
+            prevRefKind: before.refKind ?? null,
             refKind,
             refId,
+            isoDate: iso,
+            amount: amt,
+            note: desc,
+            type: typeStr,
           })
-          .where(and(whereOrgFilter(transactions, budgetScope), eq(transactions.id, id)))
-        await syncTransactionMirror(db, budgetScope, scopeOrgId, {
-          txnId: id,
-          prevRefKind: before?.refKind ?? null,
-          refKind,
-          refId,
-          isoDate: iso,
-          amount: amt,
-          note: desc,
-          type: typeStr,
+          return 'updated' as const
         })
+        if (outcome === 'missing') {
+          return fail(res, 404, 'This entry no longer exists — it may have been deleted. Refresh the list.', traceId)
+        }
+        if (outcome === 'badType') return fail(res, 400, 'Type must be Expense, Income or Transfer', traceId)
         return ok(res, true, traceId)
       }
 
       if (action === 'deleteRow') {
         const id = typeof body.id === 'string' ? body.id : ''
         if (!id) return fail(res, 400, 'Missing id', traceId)
-        const [before] = await db
-          .select({ refKind: transactions.refKind })
-          .from(transactions)
-          .where(and(whereOrgFilter(transactions, budgetScope), eq(transactions.id, id)))
-          .limit(1)
-        await db.delete(transactions).where(and(whereOrgFilter(transactions, budgetScope), eq(transactions.id, id)))
-        // Deleting the register entry retires its mirror too — the mirror only
-        // ever existed because this transaction created it.
-        await syncTransactionMirror(db, budgetScope, scopeOrgId, {
-          txnId: id,
-          prevRefKind: before?.refKind ?? null,
-          refKind: null,
-          refId: null,
-          isoDate: '',
-          amount: 0,
-          note: '',
-          type: '',
+        await db.transaction(async (tx) => {
+          // RETURNING hands back the deleted row's ref, so there is no separate
+          // read that could go stale.
+          const [gone] = await tx
+            .delete(transactions)
+            .where(and(whereOrgFilter(transactions, budgetScope), eq(transactions.id, id)))
+            .returning({ refKind: transactions.refKind })
+          // Already gone (a double tap, another device): nothing to retire.
+          if (!gone) return
+          // Deleting the register entry retires its mirror too — the mirror only
+          // ever existed because this transaction created it.
+          await syncTransactionMirror(tx, budgetScope, scopeOrgId, {
+            txnId: id,
+            prevRefKind: gone.refKind ?? null,
+            refKind: null,
+            refId: null,
+            isoDate: '',
+            amount: 0,
+            note: '',
+            type: '',
+          })
         })
         return ok(res, true, traceId)
       }
