@@ -22,6 +22,8 @@ export type DueItem = {
   /** Negative = overdue. */
   daysLeft: number
   kind: Renewal['kind']
+  /** The subscription / policy row id, when the summary carried one — the link a payment is filed under. */
+  id?: string
   paymentMethod: string
   /** The account the payment method resolved to, when it is a bank/cash account. */
   account: { name: string; balance: number } | null
@@ -103,6 +105,7 @@ export function buildReminders(
         dueDate: r.dueDate,
         daysLeft: r.daysLeft,
         kind: r.kind,
+        ...(r.id ? { id: r.id } : {}),
         paymentMethod: r.paymentMethod ?? '',
         account: acct ? { name: acct.name, balance: acct.balance } : null,
       }

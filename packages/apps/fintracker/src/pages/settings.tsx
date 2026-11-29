@@ -54,6 +54,7 @@ import { mergeWriteSettingsPageCache, readSettingsPageCache, type SettingsPageCa
 import type { FintrackerPrefs } from '../expenseCycle';
 import { DEFAULT_FINTRACKER_PREFS, cycleDateRange, cycleSubtitle } from '../expenseCycle';
 import { formatCurrency } from '../../../../shared/utils/src/formatters';
+import { goldRateAge } from '../lib/goldRateAge';
 type SettingsNavTab = 'general' | 'accounts' | 'gold';
 
 /** New gold resource rows use server-generated UUIDs. */
@@ -278,6 +279,7 @@ export default function Settings() {
         )
         loaded.usdToInr =
           settingsResult.value.usdToInr !== undefined ? String(settingsResult.value.usdToInr) : ''
+        loaded.goldRateUpdatedAt = settingsResult.value.goldRateUpdatedAt ?? ''
         const ft = settingsResult.value.fintracker
         if (ft && typeof ft === 'object' && ft.expenseCycle) {
           const draft: FintrackerPrefs = {
@@ -379,7 +381,12 @@ export default function Settings() {
     setError('');
     try {
       await api.saveSettings({ [key]: value });
-      setSettings(prev => ({ ...prev, [key]: value }));
+      setSettings(prev => ({
+        ...prev,
+        [key]: value,
+        // The server stamps the rate's date on save; mirror it so "as of" updates now.
+        ...(key === GOLD_RATE_FIELD.key ? { goldRateUpdatedAt: new Date().toISOString() } : {}),
+      }));
       setEditingKey(null);
       await validateLiveStatus(true);
     } catch (e) {
@@ -1183,6 +1190,16 @@ export default function Settings() {
                     onSave={(value) => saveField(String(GOLD_RATE_FIELD.key), value)}
                   />
                 )}
+                {!loading && settings[GOLD_RATE_FIELD.key] && (() => {
+                  const age = goldRateAge(settings.goldRateUpdatedAt);
+                  return (
+                    <p className={`gold-rate-age${age.stale ? ' gold-rate-stale' : ''}`} data-testid="settings-gold-rate-age" style={{ margin: '6px 2px 0' }}>
+                      {age.asOf
+                        ? `${age.asOf}${age.stale ? ` — ${age.days} days old, worth updating` : ''}`
+                        : 'Save the rate to start tracking how old it is.'}
+                    </p>
+                  );
+                })()}
               </div>
             </SectionBlock>
 
@@ -1290,7 +1307,7 @@ export default function Settings() {
                       ? 'Add payment account'
                       : 'Add credit source'}
               </span>
-              <button type="button" className="modal-close" onClick={closeMoneyModal}>
+              <button type="button" className="modal-close" aria-label="Close" onClick={closeMoneyModal}>
                 ×
               </button>
             </div>
@@ -1496,7 +1513,7 @@ export default function Settings() {
               <span className="modal-title">
                 {grEditingId ? `Edit ${grType === 'person' ? 'person' : 'location'}` : `Add ${grType === 'person' ? 'person' : 'location'}`}
               </span>
-              <button type="button" className="modal-close" onClick={closeGrModal}>
+              <button type="button" className="modal-close" aria-label="Close" onClick={closeGrModal}>
                 ×
               </button>
             </div>

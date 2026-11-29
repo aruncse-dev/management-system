@@ -1849,3 +1849,84 @@
   font-weight: 600;
   cursor: pointer;
 }
+
+/* Segmented control — the transaction form's Expense | Income | Transfer.
+   Same pill language as the filter row: outlined options, the chosen one solid. */
+.ui-kit-seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--bg);
+}
+.ui-kit-seg-btn {
+  min-height: 40px;
+  border: 0;
+  border-radius: calc(var(--r) - 3px);
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.ui-kit-seg-btn.active {
+  background: var(--navy);
+  color: #fff;
+}
+.ui-kit-seg-btn:focus-visible {
+  outline: 2px solid var(--navy);
+  outline-offset: 1px;
+}
+
+/* Row variant with actions (duplicate, open linked entry). The row is a div
+   holding the main button and the icon buttons side by side, since a button
+   cannot contain buttons. */
+.ui-kit-txn-row--actions {
+  padding: 0 4px 0 0;
+  gap: 0;
+}
+.ui-kit-txn-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 8px 9px 12px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+  border-radius: var(--r) 0 0 var(--r);
+}
+.ui-kit-txn-row-main:active {
+  background: var(--navy-lt);
+}
+/* 40px square hit area around a 16px glyph. */
+.ui-kit-txn-row-act {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  text-decoration: none;
+  touch-action: manipulation;
+}
+.ui-kit-txn-row-act--ref {
+  color: var(--navy);
+}
+.ui-kit-txn-row-act:active {
+  background: var(--navy-lt);
+}

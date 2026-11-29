@@ -61,14 +61,72 @@ function isoOf(d: Date): string {
   ).padStart(2, '0')}`;
 }
 
-/** `1,200` · `₹500` · `500rs` · `500/-` → a number, else NaN. */
+/** Indian and Western digit grouping, checked whole: `1,200`, `1,20,000`, `12,345,678`. */
+const GROUPED = /^(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/;
+const PLAIN = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+/** Unit words and suffixes: thousand, lakh, crore. */
+const UNITS: Record<string, number> = {
+  k: 1e3,
+  thousand: 1e3,
+  l: 1e5,
+  lac: 1e5,
+  lacs: 1e5,
+  lakh: 1e5,
+  lakhs: 1e5,
+  cr: 1e7,
+  crore: 1e7,
+  crores: 1e7,
+};
+
+/** True for a word that only scales the number before it ("2 lakh"). */
+export function isAmountUnitWord(word: string): boolean {
+  return Object.prototype.hasOwnProperty.call(UNITS, word.trim().toLowerCase());
+}
+
+/**
+ * One typed amount → a number, else NaN.
+ *
+ *     500 · 1,200 · 1,20,000 · ₹500 · Rs.500 · 500rs · 500/-
+ *     1.5k · 50k · 2L · 2l · 2lakh · 1cr · 1.25cr
+ *
+ * Refused rather than guessed: badly grouped commas (`1,2,00`, `12,00`),
+ * stacked units (`2kk`), units with no number (`k`), anything else glued on
+ * (`2m`, `1e3`, `5k5`). A wrong amount is the one mistake a quick entry must
+ * not make silently.
+ */
 function toNumber(word: string): number {
-  const cleaned = word
-    .replace(/[₹$,]/g, '')
-    .replace(/\/-$/, '')
-    .replace(/(?:rs|inr)\.?$/i, '');
-  if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) return NaN;
-  return parseFloat(cleaned);
+  let w = word.trim().toLowerCase();
+  w = w.replace(/^(?:₹|\$|rs\.?|inr)\s*/, '').replace(/\/-$/, '').replace(/(?:rs|inr)\.?$/, '');
+  const unit = /^(.*?)(k|thousand|l|lacs?|lakhs?|cr|crores?)$/.exec(w);
+  let scale = 1;
+  if (unit && unit[1]) {
+    w = unit[1];
+    scale = UNITS[unit[2]];
+  }
+  let digits: string;
+  if (PLAIN.test(w)) digits = w;
+  else if (GROUPED.test(w)) digits = w.replace(/,/g, '');
+  else return NaN;
+  const n = parseFloat(digits) * scale;
+  // Shorthand is for round figures; 1.2345k is a typo, not ₹1,234.50.
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : NaN;
+}
+
+/**
+ * A whole typed amount ("1.5k", "2 lakh", "1,200") as a positive number, or
+ * null. For amount fields that should take the same shorthand as quick add.
+ */
+export function parseAmountShorthand(text: string): number | null {
+  const words = String(text ?? '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 2) return null;
+  let n = toNumber(words[0]);
+  if (words.length === 2) {
+    if (!isAmountUnitWord(words[1]) || !PLAIN.test(words[0].replace(/^(?:₹|rs\.?)/i, ''))) return null;
+    n *= UNITS[words[1].toLowerCase()];
+  }
+  const s = Number.isFinite(n) ? moneyAmount(n) : null;
+  return s === null ? null : Number(s);
 }
 
 /**
@@ -177,6 +235,11 @@ export function parseQuickAdd(text: string, lists: QuickAddLists): QuickAddResul
     matched: false,
   };
 
+  // A pasted or shared bank SMS / UPI alert reads nothing like the grammar
+  // below; it has its own reader.
+  const sms = parseBankSms(text, lists);
+  if (sms) return sms;
+
   let words = String(text ?? '').trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return empty;
 
@@ -204,7 +267,12 @@ export function parseQuickAdd(text: string, lists: QuickAddLists): QuickAddResul
   // one anywhere — keeps "Temple 2 Visit" a description instead of ₹2.
   let amount: string | null = null;
   if (words.length > 0) {
-    const n = toNumber(words[0]);
+    let n = toNumber(words[0]);
+    // "2 lakh Car HDFC": the unit is its own word.
+    if (Number.isFinite(n) && words.length > 1 && isAmountUnitWord(words[1]) && PLAIN.test(words[0])) {
+      n = Math.round(n * UNITS[words[1].toLowerCase()] * 100) / 100;
+      words = [words[0], ...words.slice(2)];
+    }
     if (Number.isFinite(n)) {
       // Rejected rather than coerced: `moneyAmount` returns null for ≤ 0 and
       // for anything too large, so a typo leaves the field blank instead of
@@ -248,4 +316,127 @@ export function quickAddSummary(r: QuickAddResult, currency = '₹'): string {
   ]
     .filter(Boolean)
     .join(' · ');
+}
+
+// ---------------------------------------------------------------------------
+// Bank SMS / UPI notifications
+// ---------------------------------------------------------------------------
+
+const SMS_AMOUNT = /(?:₹|\brs\.?|\binr)\s*((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)/i;
+const SMS_DEBIT = /\b(debited|spent|paid|sent|withdrawn|purchase|debit|dr\.?|charged|transferred)\b/i;
+const SMS_CREDIT = /\b(credited|received|deposited|refund(?:ed)?|cr\.?)\b/i;
+/** Something only a bank message says — keeps a long typed line out of this path. */
+const SMS_CONTEXT = /\b(a\/c|acct|account|card|upi|vpa|imps|neft|bank|avl|avbl|ref|txn|bal)\b|@[a-z]/i;
+
+/** "AMAZON PAY" → "Amazon Pay"; "swiggy" → "Swiggy". Keeps short all-caps words like "IRCTC" readable. */
+function tidyMerchant(raw: string): string {
+  return raw
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 4)
+    .map((w) => (w.length <= 3 && /^[A-Z]+$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()))
+    .join(' ');
+}
+
+/** The payee: a VPA's handle, or the words after "at" / "to" / "towards" / "from". */
+function smsMerchant(text: string): string | null {
+  const vpa = /\b(?:to|from|by)\s+(?:vpa\s+)?([a-z0-9][a-z0-9._-]*)@[a-z][a-z0-9.-]*/i.exec(text);
+  if (vpa) {
+    // "paytm-12345678@ptys" → "paytm"; "swiggy.stores@axb" → "swiggy stores".
+    const handle = vpa[1].replace(/[-_.]?\d{4,}.*$/, '').replace(/[._-]+/g, ' ').trim();
+    if (handle && !/^\d+$/.test(handle)) return tidyMerchant(handle);
+  }
+  const named =
+    /\b(?:at|to|towards|from|info:?)\s+(?!a\/c\b|ac\b|acct\b|account\b|your\b|vpa\b|card\b|xx)([A-Za-z][A-Za-z0-9&'.* -]{1,40}?)(?=\s+(?:on|via|ref|refno|upi|avl|avbl|bal|dated|using|thru|through|txn|if|from|not)\b|[.,;(]|\s*-\s|$)/i.exec(
+      text,
+    );
+  if (named) {
+    const m = named[1].replace(/[*.\s-]+$/, '').trim();
+    if (m && !/^(?:a\/c|account|card)\b/i.test(m)) return tidyMerchant(m);
+  }
+  return null;
+}
+
+function wordsOf(s: string): string[] {
+  return s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/**
+ * The payment source the message is about, if exactly one fits best.
+ * A source matches when every word of its name is in the text ("HDFC Bank"
+ * needs both words), or its name carries the masked digits ("…1234").
+ * Longest name wins; a tie is no answer.
+ */
+function smsMode(text: string, modes: readonly string[]): string | null {
+  const have = new Set(wordsOf(text));
+  const tail = /\b(?:x+|\*+|ending\s*(?:with)?\s*|no\.?\s*x*)(\d{3,6})\b/i.exec(text)?.[1];
+  let best: { value: string; score: number } | null = null;
+  let tie = false;
+  for (const m of modes) {
+    const mw = wordsOf(m);
+    if (!mw.length) continue;
+    let score = 0;
+    if (tail && m.replace(/\D/g, '').endsWith(tail.slice(-4))) score = 100;
+    else if (mw.every((w) => have.has(w))) score = mw.length;
+    if (!score) continue;
+    if (!best || score > best.score) {
+      best = { value: m, score };
+      tie = false;
+    } else if (score === best.score) tie = true;
+  }
+  return best && !tie ? best.value : null;
+}
+
+/**
+ * Reads a typical Indian bank SMS or UPI notification:
+ *
+ *     Rs.500.00 debited from A/c XX1234 on 12-11-26 to VPA swiggy@icici (UPI Ref 1234)
+ *     INR 1,250.00 spent on HDFC Bank Card XX1234 at AMAZON on 2026-11-12
+ *     Sent Rs.250 from Kotak Bank AC X5678 to ramesh@okhdfc on 12-11
+ *
+ * → amount, the merchant as the description, and the account when one of the
+ * org's payment sources fits. Category is left for the person: a merchant name
+ * says little about what was bought. Null when the text is not such a message,
+ * so ordinary quick-add lines never reach this.
+ */
+export function parseBankSms(text: string, lists: QuickAddLists): QuickAddResult | null {
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (t.split(' ').length < 6 || !SMS_CONTEXT.test(t)) return null;
+  const amt = SMS_AMOUNT.exec(t);
+  if (!amt) return null;
+  const debit = SMS_DEBIT.test(t);
+  const credit = SMS_CREDIT.test(t);
+  if (!debit && !credit) return null;
+  const amount = moneyAmount(Number(amt[1].replace(/,/g, '')));
+  if (!amount) return null;
+  // "credited to your a/c … debited from …" is rare; a debit word wins.
+  const type: 'Expense' | 'Income' = debit ? 'Expense' : 'Income';
+  const merchant = smsMerchant(t);
+  const mode = smsMode(t, lists.modes);
+  const cat = merchant
+    ? lists.categories.find((c) => c.trim().toLowerCase() === merchant.toLowerCase()) ?? null
+    : null;
+  return {
+    amount,
+    date: null,
+    category: cat,
+    mode,
+    desc: merchant,
+    type,
+    matched: true,
+  };
+}
+
+/**
+ * Shared text → a quick-add line: "500 Swiggy HDFC Bank" for a recognised
+ * bank message, else the text itself (cut to a sensible length) so it lands
+ * as the description. Never saved by itself.
+ */
+export function sharedTextToQuickLine(text: string, lists: QuickAddLists): string {
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const sms = parseBankSms(t, lists);
+  if (!sms) return t.slice(0, 80);
+  return [sms.type === 'Income' ? 'got' : '', sms.amount, sms.desc, sms.category, sms.mode]
+    .filter(Boolean)
+    .join(' ');
 }

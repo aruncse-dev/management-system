@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { AlertTriangle, CalendarClock } from 'lucide-react'
 import { SectionBlock, SectionChip } from '../ui'
-import { ALERT_DAYS, type Reminders } from '../lib/reminders'
+import { ALERT_DAYS, type DueItem, type Reminders } from '../lib/reminders'
 
 type Fmt = (n: number) => string
 
@@ -21,7 +21,16 @@ function when(daysLeft: number): string {
  * a one-line warning when the account they are paid from cannot cover them.
  * Renders nothing when there is nothing to say.
  */
-export function RemindersCard({ reminders, fmt }: { reminders: Reminders; fmt: Fmt }) {
+export function RemindersCard({
+  reminders,
+  fmt,
+  onPick,
+}: {
+  reminders: Reminders
+  fmt: Fmt
+  /** Tap a due → record the payment (the form, prefilled). Rows are plain lines without it. */
+  onPick?: (item: DueItem) => void
+}) {
   const [expanded, setExpanded] = useState(false)
   if (!reminders.items.length && !reminders.lowBalance.length) return null
 
@@ -43,16 +52,32 @@ export function RemindersCard({ reminders, fmt }: { reminders: Reminders; fmt: F
             <span className="reminder-amt">−{fmt(a.shortfall)}</span>
           </div>
         ))}
-        {rows.map(i => (
-          <div
-            key={i.key}
-            className={`reminder-line${i.daysLeft < 0 ? ' is-late' : i.daysLeft <= ALERT_DAYS ? ' is-soon' : ''}`}
-          >
-            <span className="reminder-name">{i.name}</span>
-            <span className="reminder-when">{when(i.daysLeft)}</span>
-            <span className="reminder-amt">{fmt(i.amount)}</span>
-          </div>
-        ))}
+        {rows.map(i => {
+          const cls = `reminder-line${i.daysLeft < 0 ? ' is-late' : i.daysLeft <= ALERT_DAYS ? ' is-soon' : ''}`
+          const body = (
+            <>
+              <span className="reminder-name">{i.name}</span>
+              <span className="reminder-when">{when(i.daysLeft)}</span>
+              <span className="reminder-amt">{fmt(i.amount)}</span>
+            </>
+          )
+          return onPick ? (
+            <button
+              key={i.key}
+              type="button"
+              className={cls}
+              onClick={() => onPick(i)}
+              aria-label={`Record payment: ${i.name}, ${fmt(i.amount)}, due ${when(i.daysLeft)}`}
+              data-reminder={i.key}
+            >
+              {body}
+            </button>
+          ) : (
+            <div key={i.key} className={cls}>
+              {body}
+            </div>
+          )
+        })}
         {reminders.items.length > COLLAPSED_ROWS && (
           <button type="button" className="reminder-more" onClick={() => setExpanded(e => !e)} aria-expanded={expanded}>
             {expanded ? 'Show less' : `Show ${reminders.items.length - COLLAPSED_ROWS} more`}
