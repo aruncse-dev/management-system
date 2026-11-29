@@ -2,6 +2,7 @@ import type { AppProps } from 'next/app'
 import Head from 'next/head'
 import { useRouter } from 'next/router'
 import {
+  Download,
   FileText,
   Grid2X2,
   Landmark,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react'
 import { AppAuthGate, PwaServiceWorker, formatBuildLabel, SimpleAppNav, type SimpleAppNavSection } from '@fintracker-vault/ui'
 import { StoreProvider } from '../store'
+import { VaultLockProvider } from '../vaultLock'
 import { getClientAuthEnv } from '../clientAuthEnv'
 import '@fintracker-vault/ui/styles/ui-kit'
 // Google Sans (Gboard / Google apps), self-hosted as a variable font (weight +
@@ -27,6 +29,7 @@ const VAULT_PAGE_TITLES: Record<string, string> = {
   '/vaultapps': 'Apps',
   '/vaultpersons': 'Persons',
   '/vaultdocuments': 'Documents',
+  '/vaultbackup': 'Backup',
 }
 
 const VAULT_NAV_SECTIONS: SimpleAppNavSection[] = [
@@ -48,6 +51,10 @@ const VAULT_NAV_SECTIONS: SimpleAppNavSection[] = [
     heading: 'Coverage',
     items: [{ path: '/vaultinsurance', label: 'Insurance', icon: <Shield size={18} /> }],
   },
+  {
+    heading: 'Settings',
+    items: [{ path: '/vaultbackup', label: 'Backup', icon: <Download size={18} /> }],
+  },
 ]
 
 export default function App({ Component, pageProps }: AppProps) {
@@ -67,6 +74,7 @@ export default function App({ Component, pageProps }: AppProps) {
       <AppAuthGate appKind="vault" googleClientId={googleClientId}>
       {({ onLogout }) => (
         <StoreProvider>
+          <VaultLockProvider>
           <div className="with-app-shell">
             <SimpleAppNav
               appName="Vault"
@@ -83,6 +91,7 @@ export default function App({ Component, pageProps }: AppProps) {
             />
             <Component {...pageProps} />
           </div>
+          </VaultLockProvider>
         </StoreProvider>
       )}
     </AppAuthGate>

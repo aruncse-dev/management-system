@@ -1,7 +1,54 @@
 import { Budget, BudgetEntry, MonthRef, OpeningBal, Transaction } from './types';
 import { API_URL } from './constants';
 
-type ApiResponse<T> = { ok: true; data: T; traceId?: string; debug?: Record<string, unknown> } | { ok: false; error: string; traceId?: string };
+type ApiResponse<T> =
+  | { ok: true; data: T; traceId?: string; debug?: Record<string, unknown> }
+  | { ok: false; error: string; code?: string; traceId?: string; [extra: string]: unknown };
+
+/**
+ * An error answer from the API, keeping its HTTP status and machine `code`
+ * (`locked`, `signed_out`, `no_org`, `person_in_use`, …) so callers can react
+ * to the reason, not the wording.
+ */
+export class ApiError extends Error {
+  status: number
+  code?: string
+  traceId?: string
+  details: Record<string, unknown>
+  constructor(message: string, status: number, code?: string, traceId?: string, details: Record<string, unknown> = {}) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+    this.traceId = traceId
+    this.details = details
+  }
+}
+
+export function isLockedError(e: unknown): boolean {
+  return e instanceof ApiError && e.code === 'locked'
+}
+
+const SIGNED_OUT_RELOAD_KEY = 'vault_signed_out_reload_at'
+
+/**
+ * The server ended this session (signed out, or the account was made
+ * inactive). Forget the "signed in last time" hint and reload, so the auth
+ * gate asks the server again and shows the sign-in card. Guarded so a server
+ * that keeps answering 401 cannot reload-loop the page.
+ */
+function handleSignedOut() {
+  if (typeof window === 'undefined') return
+  try {
+    const last = Number(window.sessionStorage.getItem(SIGNED_OUT_RELOAD_KEY) || 0)
+    if (Date.now() - last < 15_000) return
+    window.sessionStorage.setItem(SIGNED_OUT_RELOAD_KEY, String(Date.now()))
+    window.localStorage.removeItem('ft_auth_hint_vault')
+  } catch {
+    /* storage blocked — still reload */
+  }
+  window.location.reload()
+}
 
 // App API base comes from config.ts (default: same-origin /api)
 const BASE = API_URL;
@@ -14,10 +61,17 @@ function generateTraceId() {
 /**
  * Reads give up after this long. On a phone resuming from the background the
  * first request can stall instead of failing; without a cap the page spins
- * forever. Writes are not capped: a POST that "times out" may still have saved,
- * and a retry would then duplicate it.
+ * forever.
  */
 const READ_TIMEOUT_MS = 20000
+
+/**
+ * Writes give up after this long too, so a save spinner cannot hang for ever
+ * on a weak signal. The message says the save may still have landed — a
+ * timed-out POST is not proof it failed — so the user reloads before retrying
+ * rather than adding a duplicate.
+ */
+const WRITE_TIMEOUT_MS = 20000
 
 /**
  * Run a read (request AND body) under one timeout. The body read is inside the
@@ -48,11 +102,16 @@ async function parseResponse<T>(res: Response): Promise<T> {
         : 'Unexpected HTML from API — check NEXT_PUBLIC_API_URL, server logs, and DATABASE_URL.',
     );
   }
-  const json: ApiResponse<T> = JSON.parse(text);
+  let json: ApiResponse<T>;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new ApiError(`Unexpected answer from the server (${res.status}).`, res.status);
+  }
   if (!json.ok) {
-    const err = new Error(json.error) as Error & { traceId?: string };
-    err.traceId = json.traceId;
-    throw err;
+    const { ok: _ok, error, code, traceId, ...details } = json;
+    if (code === 'signed_out') handleSignedOut();
+    throw new ApiError(String(error || `Request failed (${res.status})`), res.status, code, traceId, details);
   }
   if (DEBUG) {
     const msg: any = { traceId: json.traceId };
@@ -181,17 +240,33 @@ async function post<T>(body: Record<string, unknown>): Promise<T> {
     traceId,
     ...(DEBUG && { debug: true }),
   };
-  const res = await fetch(BASE, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(payload),
-    redirect: 'follow',
-  });
-  const data = await parseResponse<T>(res);
-  return data;
+  const ctrl = typeof AbortController === 'undefined' ? null : new AbortController();
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), WRITE_TIMEOUT_MS) : undefined;
+  try {
+    const res = await fetch(BASE, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+      cache: 'no-store',
+      signal: ctrl?.signal,
+    });
+    return await parseResponse<T>(res);
+  } catch (e) {
+    if (e instanceof Error && e.name === 'AbortError') {
+      throw new ApiError(
+        'No answer from the server after 20 seconds — check your connection. It may still have saved, so reload before trying again.',
+        0,
+        'timeout',
+      );
+    }
+    throw e;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export interface InitData {
@@ -298,33 +373,59 @@ export interface GoldSettings {
 }
 
 
+/** Banking secrets: never in a list answer, only via `revealField`. */
+export const BANK_SECRET_FIELDS = [
+  'account_no',
+  'cif',
+  'username',
+  'password',
+  'transaction_password',
+  'profile_password',
+  'mpin',
+] as const;
+export type BankSecretField = (typeof BANK_SECRET_FIELDS)[number];
+
+export const APP_SECRET_FIELDS = ['username', 'password'] as const;
+export type AppSecretField = (typeof APP_SECRET_FIELDS)[number];
+
+/** A banking entry as lists show it: which secrets are set, never their values. */
 export interface RawBankingRow {
   id: string;
   account_holder_name: string;
   bank_name: string;
   app_uuid?: string;
-  account_no: string;
   ifsc: string;
-  cif: string;
-  username: string;
-  password: string;
-  transaction_password: string;
-  profile_password: string;
-  mpin: string;
+  /** Last four digits of the account number, '' when unset or too short. */
+  account_no_last4: string;
+  has_account_no: boolean;
+  has_cif: boolean;
+  has_username: boolean;
+  has_password: boolean;
+  has_transaction_password: boolean;
+  has_profile_password: boolean;
+  has_mpin: boolean;
   updated_at?: string;
 }
 
+/** An app as lists show it: whether a username/password is saved, never the values. */
 export interface RawVaultAppRow {
   app_uuid: string;
   app_name: string;
   category: string;
   logo: string;
   app_link: string;
-  username: string;
-  password: string;
+  has_username: boolean;
+  has_password: boolean;
   two_factor_enabled: boolean;
   notes: string;
   updated_at?: string;
+}
+
+/** How a person delete check answers. */
+export interface PersonDeleteCheck {
+  in_use: boolean;
+  links: { documents: number; policies: number; covered: number; nominee: number };
+  message: string;
 }
 
 export interface RawInsuranceRow {
@@ -494,6 +595,11 @@ export const api = {
     invalidateCache({ action: 'getEntry', params: { module: 'vault', id } })
     return result
   },
+  /** One secret of one record. Never cached; needs an unlock (else ApiError code `locked`). */
+  revealField: (kind: 'bank' | 'app', id: string, field: BankSecretField | AppSecretField) =>
+    post<{ value: string }>({ module: 'vault', action: 'revealField', kind, id, field }),
+  /** Every vault record, decrypted, for the encrypted backup. Needs an unlock. */
+  exportAll: () => post<Record<string, unknown>>({ module: 'vault', action: 'exportAll' }),
   getApps: ()                               => get<RawVaultAppRow[]>('getApps', { module: 'vault' }),
   getApp: (appUuid: string)                 => get<RawVaultAppRow>('getApp', { module: 'vault', app_uuid: appUuid }),
   addApp: async (p: Record<string, unknown>) => {
@@ -560,6 +666,8 @@ export const api = {
     invalidateModule('persons')
     return result
   },
+  checkDeletePerson: (personUuid: string) =>
+    post<PersonDeleteCheck>({ module: 'persons', action: 'deleteEntry', person_uuid: personUuid, check_only: true }),
   deletePerson: async (personUuid: string) => {
     const result = await post<boolean>({ module: 'persons', action: 'deleteEntry', person_uuid: personUuid })
     invalidateModule('persons')

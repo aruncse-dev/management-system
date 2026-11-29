@@ -348,6 +348,7 @@ export function ModalShell({
   children,
   footer,
   className = '',
+  error,
 }: {
   title: string
   onClose: () => void
@@ -356,6 +357,12 @@ export function ModalShell({
   /** Extra class on the shell, for per-sheet styling. Modals share one look by
       default — reach for this only when one sheet genuinely differs. */
   className?: string
+  /**
+   * A save or validation error for this sheet. Shown inside the sheet, just
+   * above the footer — an error rendered on the page sits behind the open
+   * sheet, so a failed save looked like nothing had happened.
+   */
+  error?: string | null
 }) {
   const titleId = useId()
   const shellRef = useRef<HTMLDivElement | null>(null)
@@ -421,6 +428,24 @@ export function ModalShell({
           <button type="button" className="modal-close" aria-label="Close" onClick={onClose}>×</button>
         </div>
         <div className="modal-body">{children}</div>
+        {error ? (
+          <div
+            className="modal-error settings-alert"
+            role="alert"
+            style={{
+              margin: '0 16px 8px',
+              padding: '10px 12px',
+              background: '#FEF2F2',
+              border: '1px solid #FECACA',
+              color: '#B91C1C',
+              borderRadius: 12,
+              fontSize: 13,
+              lineHeight: 1.4,
+            }}
+          >
+            {error}
+          </div>
+        ) : null}
         {footer && <div className="modal-foot">{footer}</div>}
       </div>
     </div>

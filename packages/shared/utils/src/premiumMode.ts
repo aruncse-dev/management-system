@@ -18,7 +18,6 @@
 import {
   type BillingCycle,
   MONTHS_PER_CYCLE,
-  addCycle,
   normalizeToMonthly,
   parseLocalDate,
 } from './subscriptionCycle'
@@ -115,16 +114,40 @@ export function monthlyPremiumCost(amount: number, rawMode: string): number {
   return normalizeToMonthly(amount, cycle)
 }
 
-/** `n` whole cycles past `from`. Every premium cycle is month-based, so no weekly case. */
-function advanceCycles(from: Date, cycle: BillingCycle, n: number): Date {
-  const next = new Date(from.getTime())
-  if (n <= 0) return next
+function daysInMonth(year: number, month0: number): number {
+  return new Date(year, month0 + 1, 0).getDate()
+}
+
+/**
+ * `months` calendar months after `anchor`, keeping the anchor's day of month
+ * and clamping it to the month's last day.
+ *
+ * Always measured from the ANCHOR, never stepped from the previous result:
+ * stepping turns 31-Jan → 28-Feb → 28-Mar and the policy drifts off its real
+ * due day for ever. `Date#setMonth` is worse still — 31-Jan + 1 month is
+ * 3-Mar. Anchored, the 31st reads 28/29-Feb, 31-Mar, 30-Apr, 31-May.
+ */
+export function addMonthsAnchored(anchor: Date, months: number): Date {
+  const total = anchor.getMonth() + months
+  const year = anchor.getFullYear() + Math.floor(total / 12)
+  const month0 = ((total % 12) + 12) % 12
+  return new Date(year, month0, Math.min(anchor.getDate(), daysInMonth(year, month0)))
+}
+
+/** The `k`th premium date (k = 0 is the issue date), anchored to the issue date. */
+export function premiumCycleDate(issue: Date, cycle: BillingCycle, k: number): Date {
+  return addMonthsAnchored(issue, k * (MONTHS_PER_CYCLE[cycle] || 0))
+}
+
+/** Index of the last premium date on or before `date`; -1 when `date` is before the issue date. */
+function cycleIndexOnOrBefore(issue: Date, cycle: BillingCycle, date: Date): number {
   const per = MONTHS_PER_CYCLE[cycle]
-  // Guard rather than assume: a weekly cycle would be 0 months and loop forever
-  // in meaning, silently returning the issue date for every policy.
-  if (!per) return next
-  next.setMonth(next.getMonth() + n * per)
-  return next
+  if (!per) return -1
+  const monthsApart = (date.getFullYear() - issue.getFullYear()) * 12 + (date.getMonth() - issue.getMonth())
+  let k = Math.floor(monthsApart / per)
+  while (premiumCycleDate(issue, cycle, k + 1) <= date) k += 1
+  while (k >= 0 && premiumCycleDate(issue, cycle, k) > date) k -= 1
+  return Math.max(-1, k)
 }
 
 export interface NextPremiumDueOpts {
@@ -137,6 +160,12 @@ export interface NextPremiumDueOpts {
   paidPremiumsOpening?: number
   /** Date of the most recent ledger row, or null when the ledger is empty. */
   lastPaidOn?: string | null
+  /**
+   * How many premium rows the ledger holds. Together with the opening count it
+   * says how many premiums have been paid; see `nextPremiumDue` for how it is
+   * reconciled with `lastPaidOn`. Omitted: the date alone decides.
+   */
+  paidLedgerCount?: number
   /**
    * Years of premiums, when that differs from the policy term.
    *
@@ -156,23 +185,34 @@ export interface NextPremiumDueOpts {
  * The next premium due date, or `null` when there isn't one.
  *
  * Deliberately **not** `nextRenewal()` from `subscriptionCycle.ts`. That
- * function anchors on the start date, honours autopay, and rolls forward past a
- * lapse — which is right for a subscription, because the vendor charges whether
- * you look or not. A premium is the opposite: if you did not pay it, it is
- * *overdue*, not quietly renewed. So this returns a date in the past and lets
- * the caller show a negative `daysUntil`, which is the signal the whole feature
- * exists to surface.
+ * function rolls forward past a lapse — right for a subscription, because the
+ * vendor charges whether you look or not. A premium is the opposite: if you
+ * did not pay it, it is *overdue*, not quietly renewed. So this returns a date
+ * in the past and lets the caller show a negative `daysUntil`.
  *
- * Ledger-first: once any premium has been recorded, the schedule runs from the
- * latest recorded payment rather than from the opening count. A correcting or
- * duplicate row therefore cannot push the due date forward twice.
+ * Every due date is a cycle date anchored to the ISSUE DATE (its anniversary
+ * day each month/quarter/half/year, clamped at month end). It used to be
+ * "last paid + one cycle", so a premium due 21-May but paid in the grace
+ * period on 10-Jun moved every later due date to the 10th — reminders then
+ * came after the real due date, which is how a policy lapses.
+ *
+ * Which cycle the latest payment settled:
+ *  - normally the one due on or before the payment day (paid on time, or late
+ *    within the grace period) → next due is the cycle after it;
+ *  - the upcoming one when it was paid early — the payment is past the grace
+ *    period, nearer the next cycle date than the previous one, AND the paid
+ *    count (opening + ledger rows) agrees that it is ahead. Both must agree, so a duplicate ledger row
+ *    alone can never skip a due date, and an undercount only ever makes the
+ *    reminder come early, never late.
+ *
+ * No ledger rows yet: the opening count says how many cycles are settled.
  */
 export function nextPremiumDue(opts: NextPremiumDueOpts): Date | null {
   const mode = parsePremiumMode(opts.premiumMode)
   const issue = parseLocalDate(opts.issueDate ?? null)
   const lastPaid = parseLocalDate(opts.lastPaidOn ?? null)
   const opening = Number.isFinite(opts.paidPremiumsOpening)
-    ? Math.max(0, Number(opts.paidPremiumsOpening))
+    ? Math.max(0, Math.floor(Number(opts.paidPremiumsOpening)))
     : 0
 
   // A single premium is due once. Once anything is recorded against it — an
@@ -185,32 +225,48 @@ export function nextPremiumDue(opts: NextPremiumDueOpts): Date | null {
   const cycle = premiumModeToBillingCycle(mode)
   // No readable cycle, or no anchor to count from: the UI says so rather than
   // inventing a date.
-  if (!cycle || !issue) return null
+  if (!cycle || !issue || !MONTHS_PER_CYCLE[cycle]) return null
 
-  const due = lastPaid ? addCycle(lastPaid, cycle) : advanceCycles(issue, cycle, opening)
-
-  // Premiums stop at the END of the paying term, not at maturity. A limited-pay
-  // plan ("pay 16, covered 25") is still active for nine more years, and
-  // clamping on maturity alone would invent a premium every month of them.
-  //
-  // The comparison is `>=`, not `>`, because the paying term is exclusive of its
-  // end anniversary: 16 years of monthly premiums from 21-May-2025 is exactly
-  // 192 payments, the last on 21-Apr-2041. A `>` here lets a 193rd through on
-  // 21-May-2041 — one premium that is not owed, on every limited-pay policy.
-  const payTerm = Number(opts.premiumPaymentTermYears)
-  if (Number.isFinite(payTerm) && payTerm > 0) {
-    const lastPayable = new Date(issue.getTime())
-    lastPayable.setFullYear(lastPayable.getFullYear() + payTerm)
-    if (due >= lastPayable) return null
+  let nextIdx: number
+  if (lastPaid) {
+    const k = cycleIndexOnOrBefore(issue, cycle, lastPaid)
+    const prevDate = k >= 0 ? premiumCycleDate(issue, cycle, k) : null
+    const upcoming = premiumCycleDate(issue, cycle, k + 1)
+    const daysSincePrev = prevDate ? (lastPaid.getTime() - prevDate.getTime()) / 86_400_000 : Infinity
+    const daysToNext = (upcoming.getTime() - lastPaid.getTime()) / 86_400_000
+    // Inside the grace period (IRDAI: 15 days monthly, 30 otherwise) a payment
+    // always belongs to the cycle just gone.
+    const graceDays = cycle === 'monthly' ? 15 : 30
+    const looksEarly = daysSincePrev > graceDays && daysToNext < daysSincePrev
+    const ledger = Number(opts.paidLedgerCount)
+    // Without a count, never jump ahead: an early reminder is safe, a late one is not.
+    const countSaysAhead = Number.isFinite(ledger) && opening + Math.max(0, ledger) >= k + 2
+    nextIdx = looksEarly && countSaysAhead ? k + 2 : k + 1
+  } else {
+    nextIdx = opening
   }
 
+  // Premiums stop at the END of the paying term, not at maturity. A limited-pay
+  // plan ("pay 16, covered 25") is still active for nine more years.
+  //
+  // Counted in premiums rather than compared as dates: 16 years of monthly
+  // premiums from 21-May-2025 is exactly 192 payments (index 0…191), the last
+  // on 21-Apr-2041. A 193rd on 21-May-2041 is not owed.
+  const payTerm = Number(opts.premiumPaymentTermYears)
+  if (Number.isFinite(payTerm) && payTerm > 0) {
+    const total = Math.round(payTerm * (12 / MONTHS_PER_CYCLE[cycle]))
+    if (nextIdx >= total) return null
+  }
+
+  const due = premiumCycleDate(issue, cycle, nextIdx)
+
   // A renewing policy has no maturity to clamp against — its end date is the
-  // date it rolls over, so the schedule carries straight through it. Stopping
-  // here would silence the app exactly when the renewal reminder matters.
+  // date it rolls over, so the schedule carries straight through it.
   if (opts.renews) return due
 
+  // Nothing is owed on or after maturity: the policy pays out that day.
   const maturity = parseLocalDate(opts.maturityDate ?? null)
-  if (maturity && due > maturity) return null
+  if (maturity && due >= maturity) return null
 
   return due
 }
@@ -314,8 +370,7 @@ export function premiumProgress(opts: {
   const total = Math.round(termYears * perYear)
   // The paying term is exclusive of its end anniversary, so the final premium
   // falls one cycle before it — the same boundary `nextPremiumDue` clamps on.
-  const lastPayableOn = new Date(issue.getTime())
-  lastPayableOn.setMonth(lastPayableOn.getMonth() + (total - 1) * MONTHS_PER_CYCLE[cycle!])
+  const lastPayableOn = premiumCycleDate(issue, cycle!, total - 1)
 
   return { perYear, total, paid, remaining: Math.max(0, total - paid), lastPayableOn }
 }

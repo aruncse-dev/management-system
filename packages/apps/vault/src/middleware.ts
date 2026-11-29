@@ -7,6 +7,7 @@ const LOWERCASE_ROUTES = new Set([
   '/vaultapps',
   '/vaultpersons',
   '/vaultdocuments',
+  '/vaultbackup',
 ])
 
 export const middleware = createFtMiddleware({
