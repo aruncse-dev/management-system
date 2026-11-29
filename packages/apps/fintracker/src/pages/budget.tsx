@@ -208,8 +208,8 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
               }
               right={<div className="budget-row-actions">
                 <span className={badgeClass}>{status}</span>
-                <button className="icon-btn" onClick={(e) => { e.stopPropagation(); openEdit(id, cat, budg, startMonth ?? null, endMonth ?? null) }} aria-label={`Edit ${cat}`} title={`Edit ${cat}`}><Pencil size={13} /></button>
-                <button className="icon-btn" style={{color:'var(--red)'}} onClick={(e) => { e.stopPropagation(); openDelete(id, cat) }} aria-label={`Delete ${cat}`} title={`Delete ${cat}`}><Trash2 size={13} /></button>
+                <button className="icon-btn" onClick={(e) => { e.stopPropagation(); openEdit(id, cat, budg, startMonth ?? null, endMonth ?? null) }} aria-label={`Edit ${cat}`} title={`Edit ${cat}`}><Pencil size={16} /></button>
+                <button className="icon-btn" style={{color:'var(--red)'}} onClick={(e) => { e.stopPropagation(); openDelete(id, cat) }} aria-label={`Delete ${cat}`} title={`Delete ${cat}`}><Trash2 size={16} /></button>
               </div>}
             >
               <div className="budget-row-grid" onClick={() => setCatSheet(cat)} style={{ cursor: 'pointer' }}>
@@ -233,7 +233,7 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
       </SectionBlock>
       ) : null)}
 
-      {!listed.length && <div className="lb">No budget categories. Click "+ Add".</div>}
+      {!listed.length && <div className="lb">No budget categories yet. Tap the + button to add one.</div>}
       {listed.length > 0 && !filtered.length && <div className="lb">No matching categories.</div>}
 
       {/* Modal */}
@@ -243,7 +243,7 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
             <>
               <div className="modal-hd modal-hd--blue">
                 <span className="modal-title">Remove Budget</span>
-                <button className="modal-close" onClick={closeModal}><XIcon size={16} /></button>
+                <button className="modal-close" aria-label="Close" onClick={closeModal}><XIcon size={16} /></button>
               </div>
               <div className="modal-body">
                 <div style={{display:'flex',flexDirection:'column',gap:8,fontSize:14,color:'var(--text)'}}>
@@ -269,7 +269,7 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
                 <span className="modal-title">
                   {modal.mode === 'add' ? 'Add Budget' : 'Edit Budget'}
                 </span>
-                <button className="modal-close" onClick={closeModal}><XIcon size={16} /></button>
+                <button className="modal-close" aria-label="Close" onClick={closeModal}><XIcon size={16} /></button>
               </div>
               <div className="modal-body">
                 <div>
@@ -325,7 +325,7 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
           <div className="sheet-panel" onClick={e => e.stopPropagation()}>
             <div className="sheet-hd modal-hd--blue">
               <h3 className="sheet-title">{catSheet}</h3>
-              <button className="modal-close" onClick={() => setCatSheet(null)} style={{padding:0}}><XIcon size={20} /></button>
+              <button className="modal-close" aria-label="Close" onClick={() => setCatSheet(null)} style={{padding:0}}><XIcon size={20} /></button>
             </div>
 
               <div className="sheet-stats" style={{gridTemplateColumns:'1fr 1fr 1fr'}}>

@@ -208,6 +208,9 @@ export interface ExportPayload {
   [section: string]: unknown
 }
 
+/** A cross-month search hit: the row plus the cycle it is filed under (`YYYY-MM`). */
+export type SearchTxnRow = Transaction & { monthYear: string }
+
 export interface InitData {
   months: MonthRef[];
   budget: Budget;
@@ -384,6 +387,8 @@ export type SupportedCurrency = 'INR' | 'USD' | 'AED';
 
 export interface GoldSettings {
   goldRate: number;
+  /** ISO time the gold rate was last saved; absent for rates saved before it was tracked. */
+  goldRateUpdatedAt?: string;
   usdToInr?: number;
   loansSpreadsheetId?: string;
   emiSheetName?: string;
@@ -698,6 +703,8 @@ export const api = {
   getDashboardSummary: (month: string, year: string, months = 6) =>
     get<DashboardSummary>('summary', { month, year, months: String(months) }),
   getData:       (month: string, year: string)  => get<Transaction[]>('getData', { month, year }),
+  /** Every cycle's rows matching `q` (text or exact amount), newest first, at most 200. Read-only. */
+  searchTransactions: (q: string) => get<SearchTxnRow[]>('searchTxns', { q }),
   /** Everything FinTracker holds for the active org (see `exportData` on the server). */
   exportData:    () => get<ExportPayload>('exportData'),
   addRow:        (p: Record<string, unknown>)   => addRowIdempotent(p),
