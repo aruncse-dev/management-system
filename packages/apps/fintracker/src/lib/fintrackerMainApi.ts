@@ -5,6 +5,7 @@ import type { Transaction } from '../types'
 import { MNS } from '../config'
 import { currentMonthYear, istIsoDate, istNow } from '../utils'
 import { readTxnInput } from './txnInput'
+import { NO_ORG_MESSAGE, resolveActiveOrgId } from './orgScope'
 import { budgetAppliesToLabelMonth, cycleMonthYearForDate, parseFintrackerPrefs } from '../expenseCycle'
 import {
   getDb,
@@ -38,7 +39,6 @@ import {
   getIntegrationProviderBySlug,
   integrationHasCredentials,
   resolveIntegrationProviderCredentials,
-  listOrgsForUserEmail,
   getIncomeExpenseTrend,
   getDerivedMonthlyIncome,
   getAccountBalances,
@@ -100,10 +100,8 @@ type BudgetScope = { mode: 'org'; orgId: string }
  * membership by name) — else null, which the dispatcher turns into a 403.
  */
 async function resolveBudgetScope(email: string, sessionOrgId: string | undefined): Promise<BudgetScope | null> {
-  const orgs = await listOrgsForUserEmail(email)
-  const oid = sessionOrgId?.trim()
-  const chosen = (oid ? orgs.find((o) => o.id === oid) : undefined) ?? orgs[0]
-  return chosen ? { mode: 'org', orgId: chosen.id } : null
+  const orgId = await resolveActiveOrgId(email, sessionOrgId)
+  return orgId ? { mode: 'org', orgId } : null
 }
 
 function budgetRowsBaseWhere(scope: BudgetScope) {
@@ -922,7 +920,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
     // failed to parse as JSON.
     const resolvedScope = await resolveBudgetScope(em, session.activeOrgId)
     if (!resolvedScope) {
-      return fail(res, 403, 'Your account is not in an active organization. Ask an administrator to add you to one.', traceId)
+      return fail(res, 403, NO_ORG_MESSAGE, traceId)
     }
     const budgetScope: BudgetScope = resolvedScope
     /** Every write is stamped with the resolved org, never a stale session value. */
