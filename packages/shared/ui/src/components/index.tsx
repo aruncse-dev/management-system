@@ -3,6 +3,7 @@ import { ExternalLink, Link2, Loader2, Copy } from 'lucide-react'
 import type { UiTone } from './uiTone'
 import { UiCard } from './UiCard'
 import { externalLinkClick } from './openExternal'
+import { useSheetClose } from './sheetHistory'
 
 export type { UiTone } from './uiTone'
 export { KpiCard, KPI_ICON_SIZE, type KpiCardProps } from './KpiCard'
@@ -350,6 +351,7 @@ export function ModalShell({
   footer,
   className = '',
   error,
+  dirty,
 }: {
   title: string
   onClose: () => void
@@ -364,9 +366,21 @@ export function ModalShell({
    * sheet, so a failed save looked like nothing had happened.
    */
   error?: string | null
+  /**
+   * Unsaved edits. Normally noticed on its own (any typing inside the sheet);
+   * pass `false` for a sheet whose inputs aren't data (a search box), or a
+   * boolean the form computes itself. A dirty sheet asks "Discard changes?"
+   * instead of closing on a backdrop tap, Back or Escape.
+   */
+  dirty?: boolean
 }) {
   const titleId = useId()
   const shellRef = useRef<HTMLDivElement | null>(null)
+  // Back closes the sheet (history entry per open sheet); backdrop taps don't
+  // throw away a half-typed form.
+  const sheet = useSheetClose({ onClose, dirty })
+  const sheetRef = useRef(sheet)
+  sheetRef.current = sheet
 
   useEffect(() => {
     const body = document.body
@@ -381,15 +395,9 @@ export function ModalShell({
     }
   }, [])
 
-  // Kept in a ref so the effect below never has to re-run when the caller
-  // passes a fresh closure — which every caller does, since `onClose` is either
-  // an inline arrow or a function declared in the component body.
-  const onCloseRef = useRef(onClose)
-  onCloseRef.current = onClose
-
-  // Escape closes, and focus moves into the dialog and back to whatever opened
-  // it. Without this the sheet was mouse-only and left focus stranded on the
-  // page behind it.
+  // Escape closes (only the top sheet, when one is stacked on another), and
+  // focus moves into the dialog and back to whatever opened it. Without this
+  // the sheet was mouse-only and left focus stranded on the page behind it.
   //
   // Runs ONCE. It used to depend on `onClose`, so a new closure on every render
   // re-ran it and `shellRef.focus()` pulled focus off whatever the user was
@@ -399,9 +407,9 @@ export function ModalShell({
     const opener = document.activeElement as HTMLElement | null
     shellRef.current?.focus()
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented && sheetRef.current.isTop()) {
         e.stopPropagation()
-        onCloseRef.current()
+        sheetRef.current.requestClose()
       }
     }
     document.addEventListener('keydown', onKey)
@@ -412,7 +420,7 @@ export function ModalShell({
   }, [])
 
   return (
-    <div className="modal-bg open" onClick={onClose}>
+    <div className="modal-bg open" onClick={sheet.backdropClose}>
       <div
         ref={shellRef}
         className={`modal-shell${className ? ` ${className}` : ''}`}
@@ -421,6 +429,7 @@ export function ModalShell({
         aria-labelledby={titleId}
         tabIndex={-1}
         onClick={e => e.stopPropagation()}
+        onInputCapture={sheet.markTyped}
       >
         <div className="modal-hd">
           <div>
@@ -449,6 +458,7 @@ export function ModalShell({
         ) : null}
         {footer && <div className="modal-foot">{footer}</div>}
       </div>
+      {sheet.prompt}
     </div>
   )
 }
@@ -1104,6 +1114,7 @@ export {
   type GoogleAuthCardProps,
 } from './GoogleAuthCard'
 export { ConfirmDialog } from './ConfirmDialog'
+export { useSheetHistory, useSheetClose, runAfterSheetsClose, SheetBackdrop, DiscardPrompt } from './sheetHistory'
 export { PwaServiceWorker, formatBuildLabel } from './PwaServiceWorker'
 export { launchLog, launchShown, launchLogScript, LAUNCH_LOG_KEY } from './launchLog'
 export { openExternal, externalLinkClick } from './openExternal'

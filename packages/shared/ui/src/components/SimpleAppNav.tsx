@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { LogOut } from 'lucide-react'
+import { runAfterSheetsClose, useSheetHistory } from './sheetHistory'
 
 const AUTH_GOOGLE_COOKIE = 'ft_google_authed'
 
@@ -48,12 +49,17 @@ export default function SimpleAppNav({
 }: SimpleAppNavProps) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
+  // Android Back closes the drawer / logout prompt instead of leaving the page.
+  useSheetHistory(drawerOpen, () => setDrawerOpen(false))
+  useSheetHistory(logoutConfirmOpen, () => setLogoutConfirmOpen(false))
 
   const normalizedPath = useMemo(() => (currentPath || '/').toLowerCase(), [currentPath])
 
   function go(path: string) {
-    onNavigate(path)
+    // Close first, then navigate once the drawer's Back entry is gone — so Back
+    // from the new page returns to the old one, not to a closed drawer.
     setDrawerOpen(false)
+    runAfterSheetsClose(() => onNavigate(path))
   }
 
   function isActive(path: string) {

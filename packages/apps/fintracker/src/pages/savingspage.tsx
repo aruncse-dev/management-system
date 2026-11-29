@@ -8,7 +8,7 @@ import { mergeCategoriesWithBudgetNames } from '../utils'
 import { isMirroredRow, MIRRORED_ROW_BADGE, MIRRORED_ROW_NOTE } from '../lib/mirroredRows'
 import { useMoneyFormatting } from '../hooks/useFormatMoney'
 import { useStore } from '../store'
-import { BalanceRow, OptionCombobox, CatIcon, FormField, KpiCard, KpiGrid, LoadingState, SearchField, SectionBlock, SectionChip, Spacer, TransactionCard } from '../ui'
+import { SheetBackdrop, BalanceRow, OptionCombobox, CatIcon, FormField, KpiCard, KpiGrid, LoadingState, SearchField, SectionBlock, SectionChip, Spacer, TransactionCard } from '../ui'
 
 type SavingsType = 'Income' | 'Expense' | 'Transfer'
 type SavingsTab = 'dashboard' | 'transactions'
@@ -851,7 +851,7 @@ export default function SavingsPage({
       </div>
 
       {modalOpen && (
-        <div className="modal-bg open" onClick={closeModal}>
+        <SheetBackdrop onClose={closeModal}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-hd modal-hd--blue">
               <span className="modal-title">{editEntry ? `Edit ${title} Transaction` : `Add ${title} Transaction`}</span>
@@ -927,7 +927,7 @@ export default function SavingsPage({
               )}
             </div>
           </div>
-        </div>
+        </SheetBackdrop>
       )}
     </div>
   )

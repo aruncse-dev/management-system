@@ -4,6 +4,7 @@ import type { Transaction, TransactionForm } from '@fintracker-vault/types'
 import { CATEGORIES, INCOME_CATS } from '@fintracker-vault/config'
 import { OptionCombobox } from './OptionCombobox'
 import { RefCombobox } from './RefCombobox'
+import { SheetBackdrop } from './sheetHistory'
 
 const ALL_CATS = [...CATEGORIES, ...INCOME_CATS]
 
@@ -233,6 +234,13 @@ export default function TransactionModal({
   const [form, setForm] = useState<TransactionForm>(() =>
     buildTransactionFormFromRow(row, paymentModeOptions, transferTargetOptions, defaultCategory, suggestMode),
   )
+  /**
+   * Unsaved edits: anything changed since open, or a new entry that arrived
+   * prefilled (a quick-add line handed to the form). A backdrop tap or Back
+   * then asks before throwing it away.
+   */
+  const initialForm = useRef(form)
+  const dirty = JSON.stringify(form) !== JSON.stringify(initialForm.current) || (!isEdit && Boolean(String(initialForm.current.a ?? '').trim()))
   /** The account was picked by hand: stop following the category's last-used one. */
   const modeTouched = useRef(isEdit)
 
@@ -371,12 +379,7 @@ export default function TransactionModal({
   }
 
   return (
-    <div
-      className="modal-bg open"
-      onClick={e => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
+    <SheetBackdrop onClose={onClose} dirty={dirty}>
       <div
         className="modal"
         onClick={e => e.stopPropagation()}
@@ -518,6 +521,6 @@ export default function TransactionModal({
           </button>
         </div>
       </div>
-    </div>
+    </SheetBackdrop>
   )
 }
