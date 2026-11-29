@@ -1275,7 +1275,7 @@ export default function VaultInsurancePage() {
               </div>
             </div>
             {app && (
-              <LinkSection title="Login" count={1}>
+              <LinkSection title="Login" count={1} showCount={false}>
                 <LinkRow
                   testId="policy-login-app"
                   icon={app.logo ? <img src={app.logo} alt="" /> : <AppWindow size={18} />}
@@ -1285,18 +1285,6 @@ export default function VaultInsurancePage() {
                 />
               </LinkSection>
             )}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-              {detailRows.map(([label, value]) => {
-                return (
-                  <div key={label} style={{ display: 'grid', gap: 8, alignContent: 'start', padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)' }}>
-                    <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>{label}</div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <div style={{ color: 'var(--text)', fontWeight: 550, wordBreak: 'break-word', minWidth: 0 }}>{value}</div>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
             {/* This policy's own premiums. Ones recorded here can be edited;
                 FinTracker ones belong to their transaction. */}
             <div className="vault-links" style={{ display: 'grid', gap: 6 }} data-testid="policy-premiums">
@@ -1326,6 +1314,18 @@ export default function VaultInsurancePage() {
                   })}
                 </div>
               )}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
+              {detailRows.map(([label, value]) => {
+                return (
+                  <div key={label} style={{ display: 'grid', gap: 8, alignContent: 'start', padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>{label}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div style={{ color: 'var(--text)', fontWeight: 550, wordBreak: 'break-word', minWidth: 0 }}>{value}</div>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           </div>
         </ModalShell>

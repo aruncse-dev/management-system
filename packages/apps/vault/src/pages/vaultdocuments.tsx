@@ -499,7 +499,7 @@ export default function VaultDocumentsPage() {
                 {detail.notes ? <DetailField label="Notes" value={detail.notes} wide /> : null}
               </DetailGrid>
               {person ? (
-                <LinkSection title="Person" count={1}>
+                <LinkSection title="Person" count={1} showCount={false}>
                   <LinkRow
                     testId="doc-person"
                     icon={<User size={18} />}

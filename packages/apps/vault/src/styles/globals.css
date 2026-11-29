@@ -2014,6 +2014,9 @@ b, strong, th { font-weight: 600; }
 .vault-link-row-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vault-link-row-chev { color: var(--muted); flex-shrink: 0; }
 
+/* Icon + label buttons at the top of a detail sheet. */
+.vault-detail-actions .ui-kit-btn { display: inline-flex; align-items: center; gap: 6px; }
+
 /* Group header above a run of cards (holder, person, category). */
 .vault-group-hd { display: flex; align-items: baseline; justify-content: space-between; padding: 4px 2px; }
 .vault-group-hd > :first-child { font-size: 12px; font-weight: 600; color: var(--muted); }

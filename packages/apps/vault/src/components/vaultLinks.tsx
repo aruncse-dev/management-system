@@ -51,13 +51,11 @@ export function useOpenParam(ready: boolean, open: (id: string) => boolean | voi
   const id = typeof raw === 'string' ? raw : ''
   useEffect(() => {
     if (!ready || !id) return
-    let cancelled = false
+    // Not cancelled when `id` changes: the replace itself clears it.
+    const target = id
     void router.replace(router.pathname, undefined, { shallow: true }).then(() => {
-      if (!cancelled) openRef.current(id)
+      openRef.current(target)
     })
-    return () => {
-      cancelled = true
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, id])
 }
@@ -184,12 +182,12 @@ export function expiryInfo(expiry: string | undefined | null, today = indiaToday
 // ---------------------------------------------------------------- UI
 
 /** A labelled list of links in a detail sheet ("Documents", "Bank accounts"…). Renders nothing when empty. */
-export function LinkSection({ title, children, count }: { title: string; children: ReactNode; count: number }) {
+export function LinkSection({ title, children, count, showCount = true }: { title: string; children: ReactNode; count: number; showCount?: boolean }) {
   if (!count) return null
   return (
     <div className="vault-links" style={{ display: 'grid', gap: 6 }}>
       <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em', padding: '0 2px' }}>
-        {title} <span style={{ fontWeight: 550 }}>· {count}</span>
+        {title}{showCount ? <span style={{ fontWeight: 550 }}> · {count}</span> : null}
       </div>
       <div style={{ display: 'grid', border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)', overflow: 'hidden' }}>
         {children}
@@ -275,5 +273,5 @@ export function DetailFooter({
 
 /** Soft action buttons at the top of a detail sheet (Open app, View e-card, Copy details…). */
 export function DetailActions({ children }: { children: ReactNode }) {
-  return <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{children}</div>
+  return <div className="vault-detail-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{children}</div>
 }

@@ -354,8 +354,8 @@ export function VaultBankingPage() {
                     subtitle={cardSubtitle(row)}
                     leftLabel="IFSC"
                     leftValue={row.ifsc || '—'}
-                    rightLabel="Login"
-                    rightValue={app ? app.app_name || 'App' : '—'}
+                    rightLabel={app ? 'Login' : undefined}
+                    rightValue={app ? app.app_name || 'App' : undefined}
                     rightTop={app ? (
                       <button
                         type="button"
@@ -498,7 +498,7 @@ export function VaultBankingPage() {
               ) : null}
             </DetailActions>
             {loginApp && (
-              <LinkSection title="Login" count={1}>
+              <LinkSection title="Login" count={1} showCount={false}>
                 <LinkRow
                   testId="bank-login-app"
                   icon={loginApp.logo ? <img src={loginApp.logo} alt="" /> : <AppWindow size={18} />}
