@@ -13,7 +13,7 @@ import { BudgetMonthRangeFields } from '../components/BudgetMonthRangeFields'
 import { QuickAddBar } from '../components/QuickAddBar'
 import { currentMonthYear, expenseCategoriesWithBudget, incomeCategoriesWithBudget, isoDate, monthYearApiKey } from '../utils'
 import { useFintrackerModes } from '../context/FintrackerModesContext'
-import { budgetAppliesToLabelMonth, cycleMonthYearForDate, cycleSubtitle } from '../expenseCycle'
+import { cycleMonthYearForDate, cycleSubtitle } from '../expenseCycle'
 import { useMoneyFormatting } from '../hooks/useFormatMoney'
 import { LENDING_NEW_REF_OPTIONS, useTransactionRefOptions } from '../hooks/useTransactionRefOptions'
 import { useKeyboardInset } from '../hooks/useKeyboardInset'
@@ -291,41 +291,6 @@ export default function Monthly() {
     [state.fintracker, state.month, state.year],
   )
 
-  /** The cycle's budget lines that apply, by name (the dashboard reads them the same way). */
-  const budgetCaps = useMemo(() => {
-    let key = ''
-    try {
-      key = monthYearApiKey(state.month, state.year)
-    } catch {
-      /* keep every line */
-    }
-    const caps = new Map<string, number>()
-    for (const b of state.budget) {
-      if (!b.name.trim() || !(b.amount > 0)) continue
-      if (key && !budgetAppliesToLabelMonth(b, key)) continue
-      caps.set(b.name, b.amount)
-    }
-    return caps
-  }, [state.budget, state.month, state.year])
-
-  /**
-   * "Groceries: ₹800 left of ₹5,000" (or "over by ₹X") after a save into the
-   * cycle on screen, when that category has a budget. `rows` must already
-   * include the saved row.
-   */
-  const budgetNote = useCallback(
-    (category: string, rows: readonly Transaction[]): string => {
-      const cap = budgetCaps.get(category)
-      if (!cap) return ''
-      const spent = rows.filter(r => r.t === 'Expense' && r.c === category).reduce((t, r) => t + r.a, 0)
-      const left = cap - spent
-      return left >= 0
-        ? `${category}: ${money.format(left)} left of ${money.format(cap)}`
-        : `${category}: over by ${money.format(-left)} of ${money.format(cap)}`
-    },
-    [budgetCaps, money],
-  )
-
   /** Rows the latest state holds, for callbacks that run after an await. */
   const rowsRef = useRef(state.rows)
   rowsRef.current = state.rows
@@ -547,16 +512,11 @@ export default function Monthly() {
         if (here) dispatch({ type: 'CONFIRM_ROW', payload: { from: row.id, to: id } })
         dropDraft(row.id)
         rememberMode(row.c, row.m)
-        const rowsNow = here
-          ? [...rowsRef.current.filter(r => r.id !== row.id && r.id !== id), { ...row, id }]
-          : []
-        const note = here && row.t === 'Expense' ? budgetNote(row.c, rowsNow) : ''
+        // No "₹X left" budget line here: right after paying, "left" reads as
+        // money left in the account, which is wrong for credit cards and
+        // split budgets. The Budget tab shows the real figures.
         const what = `${money.format(row.a)} ${row.desc || row.c}`
-        showStatus(
-          savedStatus(row.date, what),
-          { label: 'Undo', run: () => void undoAdd({ ...row, id }) },
-          note || undefined,
-        )
+        showStatus(savedStatus(row.date, what), { label: 'Undo', run: () => void undoAdd({ ...row, id }) })
       } catch (e) {
         if (here) dispatch({ type: 'REMOVE_ROW', payload: row.id })
         const msg = e instanceof Error ? e.message : 'Save failed'
@@ -570,7 +530,7 @@ export default function Monthly() {
       // last entry in a burst has landed. Rows still pending survive it.
       if (savingCount.current === 0) void loadMonth(state.month, state.year, { quiet: true })
     },
-    [budgetNote, dispatch, dropDraft, keepDraft, loadMonth, money, savedStatus, showStatus, state.fintracker, state.month, state.year, undoAdd],
+    [dispatch, dropDraft, keepDraft, loadMonth, money, savedStatus, showStatus, state.fintracker, state.month, state.year, undoAdd],
   )
 
   /** Drafts being retried right now, so a double tap does not send twice. */
