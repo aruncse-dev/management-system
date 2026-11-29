@@ -1,10 +1,10 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
-import { and, desc, eq, inArray, isNull, lte, gte, ne, notInArray, or } from 'drizzle-orm'
+import { and, desc, eq, ilike, inArray, isNull, lte, gte, ne, notInArray, or } from 'drizzle-orm'
 import type { FtSessionData } from '@fintracker-vault/auth'
 import type { Transaction } from '../types'
 import { MNS } from '../config'
 import { currentMonthYear, istIsoDate, istNow } from '../utils'
-import { readTxnInput } from './txnInput'
+import { parseTxnAmount, readTxnInput } from './txnInput'
 import { NO_ORG_MESSAGE, resolveActiveOrgId } from './orgScope'
 import { budgetAppliesToLabelMonth, cycleMonthYearForDate, parseFintrackerPrefs } from '../expenseCycle'
 import {
@@ -771,6 +771,9 @@ function readTransferToFromBody(body: Record<string, unknown>, typeStr: string):
   return t.length ? t : null
 }
 
+/** Most rows one cross-month search returns. */
+const SEARCH_LIMIT = 200
+
 function rowFromDb(r: typeof transactions.$inferSelect): Transaction {
   const tt = r.transferTo?.trim()
   return {
@@ -935,6 +938,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
         const fintracker = parseFintrackerPrefs(s)
         return ok(res, {
           goldRate: num(s.goldRate),
+          goldRateUpdatedAt: typeof s.goldRateUpdatedAt === 'string' ? s.goldRateUpdatedAt : undefined,
           usdToInr: s.usdToInr !== undefined ? num(s.usdToInr) : undefined,
           currency: s.currency || 'INR',
           roundOff: s.roundOff !== false,
@@ -1513,6 +1517,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
         const settingsOut: Record<string, unknown> = {}
         for (const k of [
           'goldRate',
+          'goldRateUpdatedAt',
           'usdToInr',
           'currency',
           'roundOff',
@@ -1643,6 +1648,37 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
           .where(and(whereOrgFilter(transactions, budgetScope), eq(transactions.monthYear, my)))
           .orderBy(desc(transactions.date))
         return ok(res, rows.map(rowFromDb), traceId)
+      }
+
+      // Search every cycle, not just the one on screen. Read-only and scoped to
+      // the org like getData; capped, newest first. Matches the text fields
+      // as a substring and, when the query is a number, the amount exactly.
+      if (action === 'searchTxns') {
+        const q = typeof req.query.q === 'string' ? req.query.q.trim().replace(/\s+/g, ' ') : ''
+        if (q.length < 2) return ok(res, [], traceId)
+        if (q.length > 100) return fail(res, 400, 'Search is too long', traceId)
+        // `%` and `_` are wildcards in ILIKE; a search for "50%" means the text.
+        const pat = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+        const amount = parseTxnAmount(q)
+        const match = or(
+          ilike(transactions.description, pat),
+          ilike(transactions.category, pat),
+          ilike(transactions.mode, pat),
+          ilike(transactions.notes, pat),
+          ilike(transactions.transferTo, pat),
+          ...(amount !== null ? [eq(transactions.amount, String(amount))] : []),
+        )
+        const rows = await db
+          .select()
+          .from(transactions)
+          .where(and(whereOrgFilter(transactions, budgetScope), match))
+          .orderBy(desc(transactions.date))
+          .limit(SEARCH_LIMIT)
+        return ok(
+          res,
+          rows.map((r) => ({ ...rowFromDb(r), monthYear: r.monthYear ?? '' })),
+          traceId,
+        )
       }
 
       if (action === 'summary') {
@@ -1802,6 +1838,15 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
         const patch: Record<string, unknown> = {}
         for (const k of ['goldRate', 'usdToInr', 'loansSpreadsheetId', 'emiSheetName', 'expensesSheetId', 'assetsSheetId', 'currency', 'roundOff']) {
           if (body[k] !== undefined) patch[k] = body[k]
+        }
+        // When the rate was last confirmed, so a gold value can say how old it
+        // is. Stamped here rather than trusted from the client: any save of the
+        // rate (even an unchanged one) means "this is today's rate".
+        if (patch.goldRate !== undefined) {
+          const sent = typeof body.goldRateUpdatedAt === 'string' ? Date.parse(body.goldRateUpdatedAt) : NaN
+          patch.goldRateUpdatedAt = Number.isFinite(sent) && sent <= Date.now() + 60_000
+            ? new Date(sent).toISOString()
+            : new Date().toISOString()
         }
         if (body.fintracker !== undefined && body.fintracker !== null && typeof body.fintracker === 'object') {
           const prevFt =

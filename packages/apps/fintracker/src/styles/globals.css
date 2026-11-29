@@ -2308,3 +2308,194 @@ html { font-optical-sizing: none; font-variation-settings: 'opsz' 14; }
 
 /* Bold steps sit one notch lighter than before (Nov 2026). */
 b, strong, th { font-weight: 600; }
+
+/* ============================================================
+   Batch 3 — tap targets, empty states, quick-add chips, undo toast.
+   ============================================================ */
+
+/* Month arrows stay 28px to look at but take a 42px tap: the ::after pad
+   is invisible and adds no layout, so the header does not move. */
+.nav-arrow { position: relative; z-index: 1; }
+.nav-arrow::after { content: ''; position: absolute; inset: -8px; border-radius: 50%; }
+/* The month name is a button now (jump to this cycle / pick a month). */
+.nav-ml-btn {
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 2px 8px;
+  min-height: 40px;
+  border-radius: 10px;
+  touch-action: manipulation;
+}
+.nav-ml-btn:active { background: var(--navy-lt); }
+
+/* Every icon-only close: 40px square, centred where the 34px one was. */
+.modal-close { width: 40px; height: 40px; top: 9px; right: 13px; }
+.sheet-hd .modal-close { top: 9px; right: 13px; }
+
+/* Budget row edit / delete: full colour, 40px targets; negative margin keeps
+   the card header its old height. */
+.budget-row-actions .icon-btn {
+  opacity: 1;
+  min-width: 40px;
+  min-height: 40px;
+  margin: -8px 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+.budget-row-actions .icon-btn:active { background: var(--navy-lt); }
+
+/* Loan "Record payment": 28px circle drawn, 44px tapped. */
+.loan-card-pay { position: relative; z-index: 1; }
+.loan-card-pay::after { content: ''; position: absolute; inset: -8px; border-radius: 50%; }
+
+/* Transactions: "Mon YYYY | All months" search scope, and empty states. */
+.txn-scope { display: flex; gap: 6px; }
+.txn-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+.txn-empty-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+
+/* Quick add: frequent entries, one tap each (fills all but the amount). */
+.quickadd-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  margin: 0 -2px;
+  padding: 0 2px;
+}
+.quickadd-chips::-webkit-scrollbar { display: none; }
+.quickadd-chip {
+  flex: 0 0 auto;
+  max-width: 220px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.quickadd-chip:active { background: var(--navy-lt); border-color: var(--navy); }
+.quickadd-chip-sub { color: var(--muted); font-weight: 500; }
+/* Word completion while typing: offered, never applied until tapped. */
+.quickadd-suggest {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.quickadd-suggest-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px dashed var(--navy);
+  border-radius: 999px;
+  background: var(--navy-lt);
+  color: var(--navy);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.quickadd-close { min-width: 40px; min-height: 40px; align-items: center; justify-content: center; right: 0; }
+.quickadd-amount {
+  width: 100%;
+}
+
+/* Toast with an action (Undo). The plain snackbar ignores taps; this one
+   needs them, so only it takes pointer events. */
+.fintracker-snackbar--action {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 6px 6px 6px 16px;
+}
+.fintracker-snackbar--action {
+  width: min(420px, calc(100vw - 24px));
+}
+.fintracker-snackbar--action .snack-msg { flex: 1; min-width: 0; }
+.snack-sub { display: block; margin-top: 2px; font-size: 12.5px; font-weight: 500; opacity: .9; }
+.snack-undo {
+  flex-shrink: 0;
+  min-height: 40px;
+  min-width: 64px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .16);
+  color: inherit;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  cursor: pointer;
+}
+.fintracker-snackbar[data-variant='info'] .snack-undo { background: var(--navy-lt); color: var(--navy); }
+
+/* Month picker sheet: last 24 cycles. */
+.month-pick-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.month-pick-btn {
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--card);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.month-pick-btn.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+
+/* Lending person sheet: who owes whom, and the two actions. */
+.lend-dir { font-size: 15px; font-weight: 650; }
+.lend-dir--in { color: var(--gm); }
+.lend-dir--out { color: var(--rm); }
+.lend-dir--even { color: var(--muted); }
+.lend-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.lend-actions .btn { min-height: 44px; }
+
+/* Tappable "Coming up" rows. */
+button.reminder-line {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 0;
+  font-size: 14px;
+  color: inherit;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-height: 40px;
+}
+button.reminder-line:active { background: var(--navy-lt); }
+
+/* Gold rate age, under the value. */
+.gold-rate-age { font-size: 12px; color: var(--muted); }
+.gold-rate-stale { color: var(--amber); font-weight: 600; }

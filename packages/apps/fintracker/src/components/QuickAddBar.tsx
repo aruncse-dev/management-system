@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { X, Zap } from 'lucide-react'
 import { localIsoDate, newClientId, parseQuickAdd, quickAddSummary } from '@fintracker-vault/utils'
 import { api } from '../api'
 import { gasDate } from '../utils'
 import type { Transaction } from '../types'
+import { comboLine, completeWords, type QuickCombo } from '../lib/quickSuggest'
 
 /**
  * One-line spend entry, docked at the bottom of every tab.
@@ -40,6 +41,8 @@ export function QuickAddBar({
   onExpand,
   onClose,
   initialText = '',
+  combos = [],
+  suggestMode,
 }: {
   month: string
   year: string
@@ -59,8 +62,23 @@ export function QuickAddBar({
   onClose: () => void
   /** Prefilled line, e.g. from a DayNest reminder link (`?quick=1&q=…`). Never saved without Enter. */
   initialText?: string
+  /** Frequent entries, offered as one-tap chips while the box is empty. */
+  combos?: readonly QuickCombo[]
+  /**
+   * The account to use when the line names none — the one last used for the
+   * category, else the last used at all. Falls back to the first source.
+   */
+  suggestMode?: (category: string) => string
 }) {
   const [text, setText] = useState(initialText)
+  /**
+   * After a chip: the line is filled and the caret waits in front of it for
+   * the amount, with the number keyboard up. Back to text on save, Escape or
+   * leaving the box.
+   */
+  const [amountFirst, setAmountFirst] = useState(false)
+  /** Caret to place after the next render (chips and completions move it). */
+  const caretRef = useRef<number | null>(null)
   /** Entries sent but not yet confirmed — typing the next one never waits on them. */
   const [pending, setPending] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -68,6 +86,30 @@ export function QuickAddBar({
   useEffect(() => {
     inputRef.current?.focus()
   }, [])
+
+  useLayoutEffect(() => {
+    const at = caretRef.current
+    if (at === null) return
+    caretRef.current = null
+    const el = inputRef.current
+    if (!el) return
+    el.focus()
+    try {
+      el.setSelectionRange(at, at)
+    } catch {
+      /* not a text input */
+    }
+  })
+
+  function pickCombo(c: QuickCombo) {
+    // Blur first so the keyboard comes back as the number pad when the box is
+    // focused again with inputMode="decimal" (Android only switches on focus).
+    inputRef.current?.blur()
+    // A leading space so the amount typed at the caret stays its own word.
+    setText(` ${comboLine(c)}`)
+    setAmountFirst(true)
+    caretRef.current = 0
+  }
 
   const lists = useMemo(() => {
     // `incomeCategories` is everything an Income row may be filed under, which
@@ -99,6 +141,14 @@ export function QuickAddBar({
 
   const ready = Boolean(parsed?.matched) && missing.length === 0
 
+  /** The account a save will use: typed, else the remembered one for the category. */
+  const mode = parsed?.mode ?? suggestMode?.(parsed?.category ?? '') ?? modes[0] ?? ''
+
+  const completions = useMemo(
+    () => (amountFirst ? [] : completeWords(text, { categories: lists.categories, modes })),
+    [amountFirst, text, lists.categories, modes],
+  )
+
   function draft(): Transaction {
     return {
       id: '',
@@ -107,7 +157,7 @@ export function QuickAddBar({
       a: Number(parsed?.amount ?? 0),
       c: parsed?.category ?? '',
       t: parsed?.type ?? 'Expense',
-      m: parsed?.mode ?? modes[0] ?? '',
+      m: mode,
       notes: '',
     }
   }
@@ -127,8 +177,9 @@ export function QuickAddBar({
       a: Number(parsed.amount),
       c: parsed.category,
       t: parsed.type,
-      // The form's own fallback: the first configured source.
-      m: parsed.mode ?? modes[0] ?? '',
+      // Not typed: the account last used for this category (D2), else the
+      // last used at all, else the first configured source.
+      m: mode,
       notes: '',
     }
     const row: Transaction = {
@@ -144,6 +195,7 @@ export function QuickAddBar({
     // Cleared and left open at once: catching up on a few days is type, Enter,
     // type, Enter — waiting on the network between each was the whole cost.
     setText('')
+    setAmountFirst(false)
     inputRef.current?.focus()
     setPending(n => n + 1)
     void onSubmit(payload, row)
@@ -161,11 +213,18 @@ export function QuickAddBar({
           ref={inputRef}
           className="form-inp"
           type="text"
+          inputMode={amountFirst ? 'decimal' : 'text'}
+          enterKeyHint="done"
           autoComplete="off"
           aria-label="Quick add a transaction"
           placeholder="500 Vegetables Cash"
           value={text}
-          onChange={e => setText(e.target.value)}
+          onChange={e => {
+            const v = e.target.value
+            setText(v)
+            if (amountFirst && !v.trim()) setAmountFirst(false)
+          }}
+          onBlur={() => setAmountFirst(false)}
           onKeyDown={e => {
             if (e.key === 'Enter') {
               e.preventDefault()
@@ -173,6 +232,7 @@ export function QuickAddBar({
               else onExpand(draft())
             } else if (e.key === 'Escape') {
               e.preventDefault()
+              setAmountFirst(false)
               if (text) setText('')
               else onClose()
             }
@@ -183,10 +243,53 @@ export function QuickAddBar({
         </button>
       </div>
 
+      {!text.trim() && combos.length > 0 && (
+        <div className="quickadd-chips" role="list" aria-label="Frequent entries">
+          {combos.map(c => {
+            const same = c.desc.toLowerCase() === c.category.toLowerCase()
+            return (
+              <button
+                key={`${c.desc}|${c.category}|${c.mode}|${c.type}`}
+                type="button"
+                role="listitem"
+                className="quickadd-chip"
+                // Keep the keyboard: a tap on a chip must not blur the box first.
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => pickCombo(c)}
+                aria-label={`${same ? c.category : `${c.desc}, ${c.category}`}, ${c.mode}${c.type === 'Income' ? ', income' : ''}`}
+              >
+                {same ? c.category : c.desc}
+                <span className="quickadd-chip-sub"> · {same ? c.mode : `${c.category} · ${c.mode}`}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {completions.length > 0 && (
+        <div className="quickadd-suggest" aria-label="Complete the word">
+          {completions.map(w => (
+            <button
+              key={`${w.kind}:${w.label}`}
+              type="button"
+              className="quickadd-suggest-btn"
+              onMouseDown={e => e.preventDefault()}
+              onClick={() => {
+                setText(w.line)
+                caretRef.current = w.line.length
+              }}
+              aria-label={`Use ${w.kind} ${w.label}`}
+            >
+              {w.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="quickadd-foot">
         {parsed?.matched ? (
           <span className="quickadd-preview">
-            <span className="quickadd-split">{quickAddSummary(parsed, '')}</span>
+            <span className="quickadd-split">{quickAddSummary({ ...parsed, mode: mode || null }, '')}</span>
             {missing.length > 0 ? (
               <span className="quickadd-missing">needs {missing.join(' and ')}</span>
             ) : null}

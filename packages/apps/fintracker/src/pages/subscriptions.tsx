@@ -936,27 +936,11 @@ export default function SubscriptionsPage() {
 
 
       {tab !== 'charges' ? (
-      <button
-        type="button"
-        className="ui-kit-btn ui-kit-btn--solid"
-        onClick={startAdd}
-        style={{
-          position: 'fixed',
-          right: 16,
-          bottom: 16,
-          zIndex: 120,
-          borderRadius: 999,
-          minWidth: 0,
-          width: 56,
-          height: 56,
-          padding: 0,
-          boxShadow: '0 16px 32px rgba(30, 92, 199, .24)',
-        }}
-        aria-label="Add subscription"
-        title="Add subscription"
-      >
-        <Plus size={20} />
-      </button>
+      <div className="fab-stack">
+        <button type="button" className="fab" onClick={startAdd} aria-label="Add subscription" title="Add subscription">
+          <Plus size={24} />
+        </button>
+      </div>
       ) : null}
 
       {mode && (

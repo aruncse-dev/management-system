@@ -333,10 +333,11 @@ export function SearchField({
         type="text"
         value={value}
         placeholder={placeholder}
+        aria-label={placeholder}
         onChange={e => onChange(e.target.value)}
       />
       {value && onClear && (
-        <button type="button" className="ui-kit-search-clear" onClick={onClear}>×</button>
+        <button type="button" className="ui-kit-search-clear" onClick={onClear} aria-label="Clear search">×</button>
       )}
     </div>
   )
@@ -886,6 +887,44 @@ export function TransactionCard({
       </>
     )
     const rowClass = `ui-kit-txn-row${className ? ` ${className}` : ''}`.trim()
+    if (!asStatic && onClick && (onDuplicate || refHref)) {
+      return (
+        <div className={`${rowClass} ui-kit-txn-row--actions`}>
+          <button type="button" className="ui-kit-txn-row-main" onClick={onClick}>
+            {rowBody}
+          </button>
+          {refHref && (
+            <a
+              className="ui-kit-txn-row-act ui-kit-txn-row-act--ref"
+              href={refHref}
+              aria-label={refLabel || 'Open linked entry'}
+              title={refLabel || 'Open linked entry'}
+              onClick={e => {
+                if (!onRefOpen || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+                e.preventDefault()
+                onRefOpen()
+              }}
+            >
+              <Link2 size={16} />
+            </a>
+          )}
+          {onDuplicate && (
+            <button
+              type="button"
+              className="ui-kit-txn-row-act"
+              onClick={e => {
+                e.preventDefault()
+                onDuplicate(e)
+              }}
+              aria-label="Duplicate transaction"
+              title="Duplicate transaction"
+            >
+              <Copy size={16} />
+            </button>
+          )}
+        </div>
+      )
+    }
     if (asStatic || !onClick) {
       return <div className={rowClass}>{rowBody}</div>
     }
@@ -943,14 +982,20 @@ export function TransactionCard({
                 onDuplicate(e)
               }}
               title="Duplicate transaction"
+              aria-label="Duplicate transaction"
               style={{
                 background: 'none',
                 border: 'none',
-                padding: '4px 8px',
+                // 40px square hit area; the negative margin keeps the header
+                // the height it was with the old 24px button.
+                width: 40,
+                height: 40,
+                margin: '-8px 0 -8px 0',
+                padding: 0,
                 cursor: 'pointer',
                 display: 'inline-flex',
                 alignItems: 'center',
-                marginRight: '8px',
+                justifyContent: 'center',
                 color: 'var(--muted)',
               }}
             >

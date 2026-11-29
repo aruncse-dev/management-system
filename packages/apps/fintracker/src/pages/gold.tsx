@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, memo } from 'react';
 import { localIsoDate } from '@fintracker-vault/utils'
+import { useRouter } from 'next/router'
+import { goldRateAge } from '../lib/goldRateAge'
 import { Plus, SlidersHorizontal, LayoutDashboard, List, Clock, BarChart3, MapPin, Shield, Gem, Package, Users, Home, Building2, ArrowDownRight, ArrowUpRight, Handshake, Landmark } from 'lucide-react';
 import { api, RawGoldRow, RawGoldHistoryRow, RawGoldLendRow, RawJewelLoanRow, GoldResource } from '../api';
 import { useFormatMoney } from '../hooks/useFormatMoney';
@@ -508,7 +510,10 @@ export default function Gold() {
   const [jewelLoans, setJewelLoans] = useState<JewelLoanRef[]>([]);
   const [goldRate, setGoldRate] = useState(0);
   /** Until settings resolve, show '—' rather than a plausible-but-invented value. */
+  const router = useRouter();
   const [rateLoaded, setRateLoaded] = useState(false);
+  /** When the rate was last saved (ISO), for "Rate as of …". */
+  const [rateUpdatedAt, setRateUpdatedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -849,6 +854,7 @@ export default function Gold() {
       const loanMap = new Map(parsedLoans.map((l) => [l.id, l]));
       setItems(rows.map((r) => parseRow(r, map, loanMap, lendMap)).filter((i): i is GoldItem => i !== null));
       setGoldRate(settings.goldRate);
+      setRateUpdatedAt(settings.goldRateUpdatedAt ?? null);
       setRateLoaded(true);
       setHistory(historyRows.map(parseHistoryRow).filter((h): h is GoldHistoryItem => h !== null));
     } catch (e) {
@@ -1260,6 +1266,29 @@ export default function Gold() {
                 <KpiCard label="Items" value={totalItems} tone="muted" icon={<Package size={14} />} subtitle="Tracked pieces" />
                 <KpiCard label="People" value={totalPeople} tone="muted" icon={<Users size={14} />} subtitle="Ownership groups" />
               </KpiGrid>
+              {rateLoaded && goldRate > 0 && (() => {
+                const age = goldRateAge(rateUpdatedAt);
+                return (
+                  <p className="gold-rate-age" data-testid="gold-rate-age" style={{ margin: '8px 2px 0' }}>
+                    {age.asOf ?? 'Rate date not recorded'}
+                    {age.stale && (
+                      <>
+                        {' · '}
+                        <a
+                          className="gold-rate-stale"
+                          href="/settings?tab=gold"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            void router.push('/settings?tab=gold');
+                          }}
+                        >
+                          {age.days !== null ? `Gold rate is ${age.days} days old — update` : 'Update the rate'}
+                        </a>
+                      </>
+                    )}
+                  </p>
+                );
+              })()}
             </SectionBlock>
 
             <SectionBlock title="By location" icon={<MapPin size={14} />}>

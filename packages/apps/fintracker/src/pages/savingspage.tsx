@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { localIsoDate } from '@fintracker-vault/utils'
-import { Plus, LayoutDashboard, List, BarChart3, Wallet, Search, ArrowUpRight, ArrowDownRight, Repeat2, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Plus, LayoutDashboard, List, BarChart3, Wallet, Search, ArrowUpRight, ArrowDownRight, Repeat2, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { api, RawSavingsRow, type AccountRow } from '../api'
 import { CATEGORIES, THEME_COLORS, accountKindMeta } from '../config'
 import { AccountKindPills, AccountKindTotals, kindsPresent, totalByKind } from '../components/AccountKindPills'
@@ -838,28 +838,24 @@ export default function SavingsPage({
         )}
       </div>
 
-      <button
-        onClick={openAdd}
-        style={{
-          position: 'fixed', bottom: 24, right: 20,
-          width: 52, height: 52, borderRadius: '50%',
-          background: 'var(--navy-dark)', color: '#fff',
-          border: 'none',
-          boxShadow: '0 4px 16px rgba(0,0,0,.2)',
-          cursor: 'pointer', zIndex: 100,
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}
-        title={addButtonTitle ?? `Add ${title.toLowerCase()} entry`}
-      >
-        <Plus size={22} strokeWidth={2.5} />
-      </button>
+      <div className="fab-stack">
+        <button
+          type="button"
+          className="fab"
+          onClick={openAdd}
+          aria-label={addButtonTitle ?? `Add ${title.toLowerCase()} entry`}
+          title={addButtonTitle ?? `Add ${title.toLowerCase()} entry`}
+        >
+          <Plus size={24} />
+        </button>
+      </div>
 
       {modalOpen && (
         <div className="modal-bg open" onClick={closeModal}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-hd modal-hd--blue">
               <span className="modal-title">{editEntry ? `Edit ${title} Transaction` : `Add ${title} Transaction`}</span>
-              <button className="modal-close" onClick={closeModal}>×</button>
+              <button type="button" className="modal-close" aria-label="Close" onClick={closeModal}><X size={18} /></button>
             </div>
 
             <div className="modal-body">

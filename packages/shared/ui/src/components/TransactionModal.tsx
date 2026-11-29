@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import type { Transaction, TransactionForm } from '@fintracker-vault/types'
 import { CATEGORIES, INCOME_CATS } from '@fintracker-vault/config'
@@ -54,8 +54,11 @@ interface Props {
   month: string
   year: string
   onClose: () => void
-  /** `saved.date` is the row's date as `DD-MMM-YY`; absent after a delete. */
-  onSaved: (saved?: { date: string }) => void
+  /**
+   * `saved.date` is the row's date as `DD-MMM-YY`, with the category and
+   * account it was saved with; `saved` is absent after a delete.
+   */
+  onSaved: (saved?: { date: string; c: string; m: string }) => void
   showStatus: (msg: string) => void
   api: TransactionModalApi
   /** Accounts + credit sources allowed as transaction `mode` (payment source). */
@@ -80,7 +83,38 @@ interface Props {
    * server rather than a second copy. Ignored when editing.
    */
   newRowId?: string
+  /**
+   * Category a new row starts with — the last one used, say. Blank by default:
+   * a hard-coded guess ("Groceries") was saved unnoticed under every org,
+   * including ones with no such category.
+   */
+  defaultCategory?: string
+  /**
+   * Account to suggest for a category (the one last used with it). Applied to
+   * a new row whenever the category changes, until the account is picked by
+   * hand.
+   */
+  suggestMode?: (category: string) => string | undefined
+  /**
+   * Reads the typed amount. The default accepts plain and correctly grouped
+   * numbers ("1200", "1,200", "1,20,000"); a host can pass one that also takes
+   * shorthand ("1.5k").
+   */
+  parseAmount?: (typed: string) => number | null
 }
+
+const AMOUNT_PLAIN = /^(?:\d+(?:\.\d+)?|\.\d+)$/
+const AMOUNT_GROUPED = /^(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/
+
+/** Plain or correctly grouped positive number, else null. `parseFloat("1,200")` is 1. */
+function defaultParseAmount(typed: string): number | null {
+  const t = typed.trim()
+  if (!AMOUNT_PLAIN.test(t) && !AMOUNT_GROUPED.test(t)) return null
+  const n = Number(t.replace(/,/g, ''))
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+const TYPES = ['Expense', 'Income', 'Transfer'] as const
 
 /** Local-time today. `toISOString()` is UTC and reads as yesterday until 05:30 IST. */
 function todayISO() {
@@ -121,17 +155,20 @@ function buildTransactionFormFromRow(
   row: Transaction | null,
   paymentModeOptions: readonly string[],
   transferTargetOptions: readonly string[],
+  defaultCategory = '',
+  suggestMode?: (category: string) => string | undefined,
 ): TransactionForm {
   const defaultMode = paymentModeOptions[0] ?? 'Cash'
   const defaultTo = transferTargetOptions[0] ?? paymentModeOptions[0] ?? 'Cash'
   if (!row) {
+    const suggested = defaultCategory ? suggestMode?.(defaultCategory) : undefined
     return {
       date: todayISO(),
       desc: '',
       a: '',
-      c: 'Groceries',
+      c: defaultCategory,
       t: 'Expense',
-      m: defaultMode,
+      m: suggested && paymentModeOptions.includes(suggested) ? suggested : defaultMode,
       notes: '',
       toAcct: defaultTo,
       ref: '',
@@ -157,9 +194,10 @@ function buildTransactionFormFromRow(
     date: isoFromGas(row.date),
     desc: row.desc || '',
     a: String(row.a),
-    c: row.c || 'Groceries',
+    c: row.c || '',
     t: row.t || 'Expense',
-    m: row.m || defaultMode,
+    // A prefilled new row (a duplicate, a reminder) may carry no account yet.
+    m: row.m || (row.c && suggestMode?.(row.c)) || defaultMode,
     notes,
     toAcct,
     ref: row.refKind && row.refId ? `${row.refKind}:${row.refId}` : '',
@@ -183,13 +221,28 @@ export default function TransactionModal({
   refOptions = [],
   refNewOptions = [],
   newRowId,
+  defaultCategory = '',
+  suggestMode,
+  parseAmount = defaultParseAmount,
 }: Props) {
   const isEdit = Boolean(row?.id)
-  const defaultMode = paymentModeOptions[0] ?? 'Cash'
+  const uid = useId()
+  const fid = (k: string) => `${uid}-${k}`
+  const amountRef = useRef<HTMLInputElement>(null)
   const defaultTo = transferTargetOptions[0] ?? paymentModeOptions[0] ?? 'Cash'
   const [form, setForm] = useState<TransactionForm>(() =>
-    buildTransactionFormFromRow(row, paymentModeOptions, transferTargetOptions),
+    buildTransactionFormFromRow(row, paymentModeOptions, transferTargetOptions, defaultCategory, suggestMode),
   )
+  /** The account was picked by hand: stop following the category's last-used one. */
+  const modeTouched = useRef(isEdit)
+
+  // The amount is the one field every entry needs and the first one typed.
+  // Not on edit: opening a row to read it should not pop the keyboard.
+  useEffect(() => {
+    if (isEdit) return
+    const t = setTimeout(() => amountRef.current?.focus(), 30)
+    return () => clearTimeout(t)
+  }, [isEdit])
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [delConfirm, setDelConfirm] = useState(false)
@@ -213,6 +266,19 @@ export default function TransactionModal({
 
   function set(k: keyof TransactionForm, v: string) {
     setForm(f => ({ ...f, [k]: v }))
+  }
+
+  function setCategory(v: string) {
+    setForm(f => {
+      if (modeTouched.current) return { ...f, c: v }
+      const m = suggestMode?.(v)
+      return { ...f, c: v, m: m && paymentModeOptions.includes(m) ? m : f.m }
+    })
+  }
+
+  function setMode(v: string) {
+    modeTouched.current = true
+    set('m', v)
   }
 
   /**
@@ -244,8 +310,14 @@ export default function TransactionModal({
   }
 
   async function save() {
-    if (!form.desc.trim() || !form.a) {
-      showStatus('⚠ Fill all fields')
+    const amount = parseAmount(form.a)
+    if (amount === null) {
+      showStatus(form.a.trim() ? '⚠ Amount must be a number greater than 0' : '⚠ Enter an amount')
+      amountRef.current?.focus()
+      return
+    }
+    if (!isTransfer && !form.c.trim()) {
+      showStatus('⚠ Pick a category')
       return
     }
     setSaving(true)
@@ -253,12 +325,15 @@ export default function TransactionModal({
     const notes = isTransfer ? extra : form.notes
     const transferTo = isTransfer ? (form.toAcct || '').trim() : ''
     const [refKind, refId] = (form.ref || '').split(':')
+    // Optional, like quick add: a blank description is the category, which is
+    // what "500 Vegetables Cash" saves too.
+    const desc = form.desc.trim() || (isTransfer ? 'Transfer' : form.c.trim())
     const p = {
       month,
       year,
       date: gasDate(form.date),
-      desc: form.desc.trim(),
-      a: parseFloat(form.a),
+      desc,
+      a: amount,
       c: isTransfer ? 'Transfer' : form.c,
       t: form.t,
       m: form.m,
@@ -271,7 +346,7 @@ export default function TransactionModal({
     try {
       if (isEdit && row?.id) await api.updateRow({ ...p, id: row.id })
       else await api.addRow(newRowId ? { ...p, id: newRowId } : p)
-      onSaved({ date: p.date })
+      onSaved({ date: p.date, c: p.c, m: p.m })
     } catch (e) {
       showStatus('⚠ ' + (e instanceof Error ? e.message : 'Save failed'))
     } finally {
@@ -310,53 +385,65 @@ export default function TransactionModal({
       >
         <div className="modal-hd modal-hd--blue">
           <span className="modal-title">{isEdit ? 'Edit Transaction' : 'Add Transaction'}</span>
-          <button type="button" className="modal-close" onClick={onClose}>
-            <X size={16} />
+          <button type="button" className="modal-close" onClick={onClose} aria-label="Close">
+            <X size={18} />
           </button>
         </div>
         <div className="modal-body transaction-modal-body">
           <div className="form-row">
-            <label className="form-lbl">Date</label>
-            <input className="form-inp" type="date" value={form.date} onChange={e => set('date', e.target.value)} />
-          </div>
-          <div className="form-row">
-            <label className="form-lbl">{amountLabel}</label>
+            <label className="form-lbl" htmlFor={fid('a')}>{amountLabel}</label>
             <input
+              ref={amountRef}
+              id={fid('a')}
               className="form-inp"
-              type="number"
-              min="0"
-              step="1"
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              enterKeyHint="next"
               placeholder={amountPlaceholder}
               value={form.a}
               onChange={e => set('a', e.target.value)}
             />
           </div>
           <div className="form-row">
-            <label className="form-lbl">Description</label>
+            <span className="form-lbl" id={fid('t')}>Type</span>
+            {/* One tap, all three visible — the <select> it replaced opened the
+                system picker to choose between three words. */}
+            <div className="ui-kit-seg" role="radiogroup" aria-labelledby={fid('t')}>
+              {TYPES.map(t => (
+                <button
+                  key={t}
+                  type="button"
+                  role="radio"
+                  aria-checked={form.t === t}
+                  className={`ui-kit-seg-btn${form.t === t ? ' active' : ''}`}
+                  data-type={t}
+                  onClick={() => setType(t)}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+          </div>
+          {!isTransfer && (
+            <div className="form-row">
+              <label className="form-lbl">Category</label>
+              <OptionCombobox value={form.c} options={cats} onChange={setCategory} />
+            </div>
+          )}
+          <div className="form-row">
+            <label className="form-lbl" htmlFor={fid('d')}>Description</label>
             <input
+              id={fid('d')}
               className="form-inp"
               type="text"
-              placeholder="What was this for?"
+              placeholder={isTransfer ? 'Optional' : form.c ? `Optional — "${form.c}" if blank` : 'Optional'}
               value={form.desc}
               onChange={e => set('desc', e.target.value)}
             />
           </div>
           <div className="form-row">
-            <label className="form-lbl">Type</label>
-            <select className="form-sel" value={form.t} onChange={e => setType(e.target.value)}>
-              <option>Expense</option>
-              <option>Income</option>
-              <option>Transfer</option>
-            </select>
-          </div>
-          {!isTransfer && (
-            <div className="form-row">
-              <label className="form-lbl">Category</label>
-              <OptionCombobox value={form.c} options={cats} onChange={v => set('c', v)} />
-            </div>
-          )}
-          <div className="form-row">
-            <label className="form-lbl">Mode / Account</label>
+            <label className="form-lbl">{isTransfer ? 'From account' : 'Mode / Account'}</label>
             {/* A combobox, like category and link above it. The account list is
                 the longest closed list in this form, and the one most worth
                 typing two letters at rather than scrolling. An account the list
@@ -365,24 +452,12 @@ export default function TransactionModal({
             <OptionCombobox
               value={form.m}
               options={paymentModeOptions}
-              onChange={v => set('m', v)}
+              onChange={setMode}
               ariaLabel="Mode / Account"
               placeholder="Tap to search accounts"
               order="given"
             />
           </div>
-          {(linkable.length > 0 || linkableNew.length > 0) && (
-            <div className="form-row">
-              <label className="form-lbl">Link to</label>
-              <RefCombobox
-                value={form.ref ?? ''}
-                options={linkable}
-                onChange={setRef}
-                staleRef={staleRef}
-                newOptions={linkableNew}
-              />
-            </div>
-          )}
           {isTransfer && (
             <div className="form-row">
               <label className="form-lbl">Transfer To</label>
@@ -399,9 +474,26 @@ export default function TransactionModal({
               />
             </div>
           )}
+          {(linkable.length > 0 || linkableNew.length > 0) && (
+            <div className="form-row">
+              <label className="form-lbl">Link to</label>
+              <RefCombobox
+                value={form.ref ?? ''}
+                options={linkable}
+                onChange={setRef}
+                staleRef={staleRef}
+                newOptions={linkableNew}
+              />
+            </div>
+          )}
           <div className="form-row">
-            <label className="form-lbl">{isTransfer ? 'Memo (optional)' : 'Notes'}</label>
+            <label className="form-lbl" htmlFor={fid('dt')}>Date</label>
+            <input id={fid('dt')} className="form-inp" type="date" value={form.date} onChange={e => set('date', e.target.value)} />
+          </div>
+          <div className="form-row">
+            <label className="form-lbl" htmlFor={fid('n')}>{isTransfer ? 'Memo (optional)' : 'Notes'}</label>
             <input
+              id={fid('n')}
               className="form-inp"
               type="text"
               placeholder={isTransfer ? 'Shown after · in stored notes' : 'Optional notes'}

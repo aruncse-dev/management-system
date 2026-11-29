@@ -30,7 +30,7 @@ import {
 } from '../ui'
 import { api, type DashboardSummary } from '../api'
 import { readSnapshotEntry, writeSnapshot } from '../lib/snapshotCache'
-import { buildReminders } from '../lib/reminders'
+import { buildReminders, type DueItem } from '../lib/reminders'
 import { forecastCycle } from '../lib/forecast'
 import { RemindersCard } from '../components/RemindersCard'
 import { ForecastCard } from '../components/ForecastCard'
@@ -90,6 +90,10 @@ function shortMonth(key: string): string {
 
 type Props = {
   onCategoryClick?: (category: string) => void
+  /** Income / Spend tile → the cycle's transactions of that type. */
+  onTypeClick?: (type: 'Income' | 'Expense') => void
+  /** A "Coming up" row → record that payment. */
+  onReminderClick?: (item: DueItem) => void
 }
 
 /**
@@ -103,7 +107,7 @@ type Props = {
  * Accounts and Credits tabs, and repeating them here made the dashboard a
  * second copy of both. `Sources` gives each one figure and links out.
  */
-export default function Dashboard({ onCategoryClick }: Props) {
+export default function Dashboard({ onCategoryClick, onTypeClick, onReminderClick }: Props) {
   const { state } = useStore()
   const fmt = useFormatMoney()
   const { rows, budget, month, year, fintracker, openingBal } = state
@@ -396,6 +400,7 @@ export default function Dashboard({ onCategoryClick }: Props) {
             tone="green"
             icon={<ArrowDownRight size={14} />}
             subtitle={incNote}
+            onClick={onTypeClick ? () => onTypeClick('Income') : undefined}
           />
           <KpiCard
             label="Spend"
@@ -403,6 +408,7 @@ export default function Dashboard({ onCategoryClick }: Props) {
             tone="red"
             icon={<ArrowUpRight size={14} />}
             subtitle={budgetNote}
+            onClick={onTypeClick ? () => onTypeClick('Expense') : undefined}
           />
             <KpiCard
               label="Available"
@@ -426,7 +432,7 @@ export default function Dashboard({ onCategoryClick }: Props) {
       {/* The KPIs above stay first. Then what is about to be debited (and
           whether the paying account can cover it), and where the cycle is
           heading — both compact, expandable. */}
-      {isCurrent && <RemindersCard reminders={reminders} fmt={fmt} />}
+      {isCurrent && <RemindersCard reminders={reminders} fmt={fmt} onPick={onReminderClick} />}
       {forecast && <ForecastCard forecast={forecast} fmt={fmt} />}
 
       {/* 3 — The cycle as a shape, below the figures it summarises.

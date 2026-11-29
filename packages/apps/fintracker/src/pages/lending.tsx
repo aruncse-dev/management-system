@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, memo } from 'react'
 import { localIsoDate } from '@fintracker-vault/utils'
 import { useRouter } from 'next/router'
-import { Search, LayoutDashboard, Handshake, ArrowDownLeft, BarChart3, Shield, User, ArrowUpRight, Plus } from 'lucide-react'
+import { Search, LayoutDashboard, Handshake, ArrowDownLeft, BarChart3, Shield, User, ArrowUpRight, Plus, X } from 'lucide-react'
 import { api, RawLendingRow } from '../api'
 import { isMirroredRow, MIRRORED_ROW_NOTE } from '../lib/mirroredRows'
 import { LENDING_SHEET_SLUG_VIJAYA, normalizeLendingSheetSlug } from '../lib/lendingSheetSlug'
@@ -239,6 +239,25 @@ export default function Lending({ sheetSlug: sheetSlugProp, onTabChange }: Lendi
     setForm({ ...emptyForm(), name: onlyPerson })
     setDelConfirm(false)
     setFormError('')
+    setModalOpen(true)
+  }
+
+  /**
+   * From a person's sheet: a new entry for them, already pointed the right way.
+   * "Record repayment" also carries what is still outstanding — the usual case
+   * is that they paid it all back; a part payment is one edit of the amount.
+   */
+  function openForPerson(person: PersonDetails, type: LendType) {
+    setEditEntry(null)
+    setForm({
+      ...emptyForm(),
+      type,
+      name: person.name,
+      amount: type === 'RECEIVED' && person.outstanding > 0 ? String(person.outstanding) : '',
+    })
+    setDelConfirm(false)
+    setFormError('')
+    setPersonModalOpen(false)
     setModalOpen(true)
   }
 
@@ -487,7 +506,7 @@ export default function Lending({ sheetSlug: sheetSlugProp, onTabChange }: Lendi
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-hd modal-hd--blue">
               <span className="modal-title">{editEntry ? 'Edit Entry' : 'Add Entry'}</span>
-              <button className="modal-close" onClick={closeModal}>×</button>
+              <button type="button" className="modal-close" aria-label="Close" onClick={closeModal}><X size={18} /></button>
             </div>
             <div className="modal-body">
               <div className="ui-stack">
@@ -563,15 +582,48 @@ export default function Lending({ sheetSlug: sheetSlugProp, onTabChange }: Lendi
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-hd modal-hd--blue">
               <span className="modal-title">{personModalName}</span>
-              <button className="modal-close" onClick={() => setPersonModalOpen(false)}>×</button>
+              <button type="button" className="modal-close" aria-label="Close" onClick={() => setPersonModalOpen(false)}><X size={18} /></button>
             </div>
             <div className="modal-body">
               <div className="ui-stack">
+                {/* Which way the balance runs is the whole point of the sheet:
+                    "Outstanding ₹5,000" alone did not say who owes whom. */}
+                <div
+                  className={`lend-dir ${personDetails.outstanding > 0 ? 'lend-dir--in' : personDetails.outstanding < 0 ? 'lend-dir--out' : 'lend-dir--even'}`}
+                  data-testid="lend-direction"
+                >
+                  {personDetails.outstanding > 0
+                    ? `Owes you ${fmt(personDetails.outstanding)}`
+                    : personDetails.outstanding < 0
+                      ? `You owe ${fmt(-personDetails.outstanding)}`
+                      : 'Settled'}
+                </div>
                 <KpiGrid>
                   <KpiCard label="Lent" value={fmt(personDetails.totalLent)} tone="red" icon={<Handshake size={14} />} />
                   <KpiCard label="Received" value={fmt(personDetails.totalRepaid)} tone="green" icon={<ArrowDownLeft size={14} />} />
-                  <KpiCard label="Outstanding" value={fmt(Math.abs(personDetails.outstanding))} tone="muted" icon={<Shield size={14} />} />
+                  <KpiCard
+                    label={personDetails.outstanding < 0 ? 'You owe' : 'Owes you'}
+                    value={fmt(Math.abs(personDetails.outstanding))}
+                    tone={personDetails.outstanding > 0 ? 'green' : personDetails.outstanding < 0 ? 'red' : 'muted'}
+                    icon={<Shield size={14} />}
+                  />
                 </KpiGrid>
+                <div className="lend-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-green"
+                    onClick={() => openForPerson(personDetails, 'RECEIVED')}
+                  >
+                    Record repayment
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-cancel"
+                    onClick={() => openForPerson(personDetails, 'LEND')}
+                  >
+                    Lend more
+                  </button>
+                </div>
                 {personModalEntries.length === 0 ? (
                   <p style={{ color: 'var(--muted)', padding: '0.5rem 0', fontSize: 14, textAlign: 'center' }}>
                     No entries for this person.
@@ -598,11 +650,14 @@ export default function Lending({ sheetSlug: sheetSlugProp, onTabChange }: Lendi
         </div>
       )}
 
-      <button
-        onClick={openAdd}
-        style={{ position:'fixed', bottom:24, right:20, width:52, height:52, borderRadius:'50%', background:'var(--navy-dark)', color:'#fff', fontSize:24, border:'none', boxShadow:'0 4px 16px rgba(0,0,0,.2)', cursor:'pointer', zIndex:100, display:'flex', alignItems:'center', justifyContent:'center' }}
-        title="Add entry"
-      ><Plus size={22} strokeWidth={2.5} /></button>
+      {/* The shared FAB: same size, colour and safe-area offset as Monthly's. */}
+      {!modalOpen && !personModalOpen && (
+        <div className="fab-stack">
+          <button type="button" className="fab" onClick={openAdd} aria-label="Add lending entry" title="Add entry">
+            <Plus size={24} />
+          </button>
+        </div>
+      )}
     </div>
   )
 }
