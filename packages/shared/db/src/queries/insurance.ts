@@ -14,7 +14,8 @@ import type { getDb } from '../neon'
 import { insurance, insuranceMembers, insurancePremiums, persons } from '../schema/vault'
 import {
   type PremiumMode,
-  daysUntil,
+  daysBetweenIsoDates,
+  indiaToday,
   monthlyPremiumCost,
   premiumProgress,
   premiumProgressLabel,
@@ -128,6 +129,7 @@ export async function getInsurancePolicies(
   opts?: { now?: Date },
 ): Promise<InsurancePolicyView[]> {
   const now = opts?.now ?? new Date()
+  const todayIst = indiaToday(now)
   const [policies, premiums, members, people] = await Promise.all([
     db.select().from(insurance).where(scopeOf(insurance, orgId)).orderBy(desc(insurance.updatedAt)),
     db.select().from(insurancePremiums).where(scopeOf(insurancePremiums, orgId)),
@@ -165,15 +167,23 @@ export async function getInsurancePolicies(
     const maturityDate = p.maturityDate ? toStr(p.maturityDate) : null
     const opening = Number(p.paidPremiumsOpening ?? 0)
 
-    const due = nextPremiumDue({
-      issueDate,
-      maturityDate,
-      premiumMode: premiumModeRaw,
-      paidPremiumsOpening: opening,
-      lastPaidOn,
-      premiumPaymentTermYears: p.premiumPaymentTermYears ?? null,
-      renews: Boolean(p.renews),
-    })
+    const status = toStr(p.status) || ACTIVE_INSURANCE_STATUS
+    // Only an active policy has a premium to pay. A lapsed, paid-up or matured
+    // one used to show "Overdue 400d" for ever because the schedule ran on.
+    const due =
+      status === ACTIVE_INSURANCE_STATUS
+        ? nextPremiumDue({
+            issueDate,
+            maturityDate,
+            premiumMode: premiumModeRaw,
+            paidPremiumsOpening: opening,
+            lastPaidOn,
+            paidLedgerCount: ledger.length,
+            premiumPaymentTermYears: p.premiumPaymentTermYears ?? null,
+            renews: Boolean(p.renews),
+          })
+        : null
+    const dueIso = due ? toIsoDate(due) : null
 
     return {
       id: p.id,
@@ -190,7 +200,7 @@ export async function getInsurancePolicies(
       premiumModeRaw,
       premiumModeLabel: premiumModeLabel(premiumModeRaw),
       paymentMethod: toStr(p.paymentMethod),
-      status: toStr(p.status) || ACTIVE_INSURANCE_STATUS,
+      status,
       issueDate,
       maturityDate,
       sumAssured: num(p.sumAssured),
@@ -222,8 +232,11 @@ export async function getInsurancePolicies(
       paidCount: opening + ledger.length,
       paidTotal: ledger.reduce((s, r) => s + r.amount, 0),
       lastPaidOn,
-      nextDue: due ? toIsoDate(due) : null,
-      daysUntilDue: due ? daysUntil(due, now) : null,
+      nextDue: dueIso,
+      // Counted in whole India calendar days. The server runs in UTC, so
+      // `daysUntil(due, now)` said "due tomorrow" on the due day itself
+      // between 00:00 and 05:30 IST.
+      daysUntilDue: dueIso ? daysBetweenIsoDates(todayIst, dueIso) : null,
       monthlyCost: monthlyPremiumCost(num(p.premium), premiumModeRaw),
       memberUuids: membersByPolicy.get(p.id) ?? [],
       nomineeUuids: nomineesByPolicy.get(p.id) ?? [],
@@ -286,7 +299,7 @@ export async function getInsuranceCommitment(
     // A matured policy stops costing money even if nobody updated its status —
     // but a renewing one has no maturity, only a rollover date, so passing it
     // means the next year has started, not that the cover ended.
-    if (!p.renews && p.maturityDate && p.maturityDate < toIsoDate(now)) continue
+    if (!p.renews && p.maturityDate && p.maturityDate < indiaToday(now)) continue
     monthly += p.monthlyCost
 
     if (p.nextDue && p.daysUntilDue !== null && p.daysUntilDue <= horizon) {

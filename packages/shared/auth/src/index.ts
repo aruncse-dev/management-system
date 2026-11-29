@@ -9,6 +9,9 @@ export {
   handleGoogleAuthPost,
   handleSessionGet,
   handleLogoutPost,
+  verifyGoogleIdToken,
+  googleClientIdFromEnv,
+  type VerifiedGoogleCredential,
 } from './next-handlers'
 export {
   handleAdminGoogleAuthPost,

@@ -11,7 +11,7 @@ import {
   UserRound,
   Users,
 } from 'lucide-react'
-import { api, type PersonRow } from '../api'
+import { ApiError, api, type PersonRow } from '../api'
 import { FormField, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, TransactionCard } from '../ui'
 
 /** Preset relations; stored value matches label. "Other" uses free-text in `relation_other`. */
@@ -251,6 +251,8 @@ export default function VaultPersonsPage() {
   const [form, setForm] = useState<FormState>(EMPTY)
   const [saving, setSaving] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState(false)
+  /** Set when the person still has documents/policies: deleting is blocked and this explains why. */
+  const [deleteBlocked, setDeleteBlocked] = useState('')
 
   const load = async () => {
     setLoading(true)
@@ -276,6 +278,8 @@ export default function VaultPersonsPage() {
     setMode(null)
     setForm(EMPTY)
     setDeleteConfirm(false)
+    setDeleteBlocked('')
+    setError('')
   }
 
   const save = async () => {
@@ -330,17 +334,37 @@ export default function VaultPersonsPage() {
       await load()
       closeForm()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Delete failed')
+      // The server refuses (409 person_in_use) if something was linked since the check.
+      if (e instanceof ApiError && e.code === 'person_in_use') setDeleteBlocked(e.message)
+      else setError(e instanceof Error ? e.message : 'Delete failed')
     } finally {
       setSaving(false)
       setDeleteConfirm(false)
     }
   }
 
+  /**
+   * First tap asks the server what still points at this person. Anything
+   * linked blocks the delete with a sentence naming it ("Arun has 2 documents
+   * and 1 policy — remove or reassign them first"); nothing is cascaded.
+   */
   const requestDelete = async () => {
     if (mode !== 'edit' || !form.person_uuid) return
     if (!deleteConfirm) {
-      setDeleteConfirm(true)
+      setSaving(true)
+      setError('')
+      try {
+        const check = await api.checkDeletePerson(form.person_uuid)
+        if (check.in_use) {
+          setDeleteBlocked(check.message)
+          return
+        }
+        setDeleteConfirm(true)
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Could not check this person')
+      } finally {
+        setSaving(false)
+      }
       return
     }
     await confirmDeletePerson()
@@ -359,7 +383,7 @@ export default function VaultPersonsPage() {
             onClear={() => setSearch('')}
             prefix={<Search size={14} />}
           />
-          {error && <div className="settings-alert">⚠ {error}</div>}
+          {error && !mode && <div className="settings-alert">⚠ {error}</div>}
           {loading ? (
             <div className="muted" style={{ fontSize: 13 }}>Loading…</div>
           ) : filtered.length === 0 ? (
@@ -384,7 +408,7 @@ export default function VaultPersonsPage() {
                     dateLabel="DOB"
                     tone={tone}
                     icon={personHeadIcon(r.gender, cat)}
-                    onClick={() => { setMode('edit'); setForm(toForm(r)); setError(''); setDeleteConfirm(false) }}
+                    onClick={() => { setMode('edit'); setForm(toForm(r)); setError(''); setDeleteConfirm(false); setDeleteBlocked('') }}
                   />
                 )
               })}
@@ -396,7 +420,7 @@ export default function VaultPersonsPage() {
       <button
         type="button"
         className="ui-kit-btn ui-kit-btn--solid"
-        onClick={() => { setMode('add'); setForm(EMPTY); setError(''); setDeleteConfirm(false) }}
+        onClick={() => { setMode('add'); setForm(EMPTY); setError(''); setDeleteConfirm(false); setDeleteBlocked('') }}
         style={{
           position: 'fixed',
           right: 16,
@@ -419,6 +443,7 @@ export default function VaultPersonsPage() {
         <ModalShell
           title={mode === 'add' ? 'Add person' : 'Edit person'}
           onClose={closeForm}
+          error={error || deleteBlocked}
           footer={
             <ModalActions
               secondaryLabel="Cancel"
@@ -426,8 +451,8 @@ export default function VaultPersonsPage() {
               onSecondary={closeForm}
               onPrimary={() => void save()}
               leading={mode === 'edit' ? (
-                <button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void requestDelete()} disabled={saving}>
-                  {saving ? 'Deleting…' : deleteConfirm ? 'Confirm delete?' : 'Delete'}
+                <button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void requestDelete()} disabled={saving || Boolean(deleteBlocked)}>
+                  {saving ? (deleteConfirm ? 'Deleting…' : 'Checking…') : deleteBlocked ? "Can't delete" : deleteConfirm ? 'Confirm delete?' : 'Delete'}
                 </button>
               ) : null}
               disabled={saving}

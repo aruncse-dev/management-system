@@ -15,6 +15,54 @@ type GoogleAuthHooks = {
   prepareSession?: (args: { email: string; session: FtSessionData }) => Promise<void>
 }
 
+export function googleClientIdFromEnv(): string {
+  return String(
+    process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
+      process.env.VITE_GOOGLE_CLIENT_ID ||
+      process.env.GOOGLE_CLIENT_ID ||
+      '',
+  ).trim()
+}
+
+export type VerifiedGoogleCredential = {
+  ok: true
+  email: string
+  /** Issued-at, seconds since epoch. */
+  iat?: number
+  nonce?: string
+}
+
+/**
+ * Verify a Google Identity Services ID token (signature, issuer, audience).
+ *
+ * Shared by sign-in and the vault's unlock step so the two cannot disagree on
+ * what counts as a valid credential.
+ */
+export async function verifyGoogleIdToken(
+  credential: string,
+): Promise<VerifiedGoogleCredential | { ok: false; status: number; error: string }> {
+  const clientId = googleClientIdFromEnv()
+  if (!clientId) return { ok: false, status: 500, error: 'Google client ID not configured' }
+  try {
+    const { payload } = await jwtVerify(credential, JWKS, {
+      issuer: 'https://accounts.google.com',
+      audience: clientId,
+    })
+    const email = String(payload.email || '')
+      .trim()
+      .toLowerCase()
+    if (!email) return { ok: false, status: 401, error: 'No email in token' }
+    return {
+      ok: true,
+      email,
+      iat: typeof payload.iat === 'number' ? payload.iat : undefined,
+      nonce: typeof payload.nonce === 'string' ? payload.nonce : undefined,
+    }
+  } catch {
+    return { ok: false, status: 401, error: 'Invalid token' }
+  }
+}
+
 export async function handleGoogleAuthPost(
   req: NextApiRequest,
   res: NextApiResponse,
@@ -41,32 +89,11 @@ export async function handleGoogleAuthPost(
     return res.status(400).json({ ok: false, error: 'Missing credential' })
   }
 
-  const clientId = String(
-    process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
-      process.env.VITE_GOOGLE_CLIENT_ID ||
-      process.env.GOOGLE_CLIENT_ID ||
-      '',
-  ).trim()
-  if (!clientId) {
-    return res.status(500).json({ ok: false, error: 'Google client ID not configured' })
+  const verified = await verifyGoogleIdToken(credential)
+  if (!verified.ok) {
+    return res.status(verified.status).json({ ok: false, error: verified.error })
   }
-
-  let email = ''
-  try {
-    const { payload } = await jwtVerify(credential, JWKS, {
-      issuer: 'https://accounts.google.com',
-      audience: clientId,
-    })
-    email = String(payload.email || '')
-      .trim()
-      .toLowerCase()
-  } catch {
-    return res.status(401).json({ ok: false, error: 'Invalid token' })
-  }
-
-  if (!email) {
-    return res.status(401).json({ ok: false, error: 'No email in token' })
-  }
+  const email = verified.email
 
   if (hooks?.onVerified) {
     const displayName =
