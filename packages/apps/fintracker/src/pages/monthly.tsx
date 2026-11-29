@@ -72,6 +72,8 @@ type Snack = {
   variant: 'success' | 'error' | 'info'
   /** One action, e.g. Undo. */
   action?: { label: string; run: () => void }
+  /** A second, quieter line (the budget left after a save). */
+  sub?: string
   /** Distinguishes two toasts with the same text, so the timer restarts. */
   key: number
 }
@@ -111,6 +113,8 @@ export default function Monthly() {
   const draftsLoaded = useRef(false)
   const [editRow, setEditRow] = useState<typeof state.rows[0] | null>(null)
   const [snackbar, setSnackbar] = useState<Snack | null>(null)
+  /** The quick-add card, so a toast can sit above it. */
+  const quickPopRef = useRef<HTMLDivElement>(null)
   /** Month picker sheet, opened by tapping the month name on the current cycle. */
   const [monthPickOpen, setMonthPickOpen] = useState(false)
   const snackbarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -179,14 +183,14 @@ export default function Monthly() {
    * One toast at a time: a new one replaces whatever is showing, Undo and all.
    * A toast with an action stays up longer, long enough to reach the button.
    */
-  const showStatus = useCallback((msg: string, action?: Snack['action']) => {
+  const showStatus = useCallback((msg: string, action?: Snack['action'], sub?: string) => {
     if (snackbarTimerRef.current) clearTimeout(snackbarTimerRef.current)
     const variant: 'success' | 'error' | 'info' = msg.includes('✓')
       ? 'success'
       : msg.includes('⚠')
         ? 'error'
         : 'info'
-    setSnackbar(cur => ({ msg, variant, action, key: (cur?.key ?? 0) + 1 }))
+    setSnackbar(cur => ({ msg, variant, action, sub, key: (cur?.key ?? 0) + 1 }))
     snackbarTimerRef.current = setTimeout(() => {
       setSnackbar(null)
       snackbarTimerRef.current = null
@@ -548,10 +552,11 @@ export default function Monthly() {
           : []
         const note = here && row.t === 'Expense' ? budgetNote(row.c, rowsNow) : ''
         const what = `${money.format(row.a)} ${row.desc || row.c}`
-        showStatus(`${savedStatus(row.date, what)}${note ? ` · ${note}` : ''}`, {
-          label: 'Undo',
-          run: () => void undoAdd({ ...row, id }),
-        })
+        showStatus(
+          savedStatus(row.date, what),
+          { label: 'Undo', run: () => void undoAdd({ ...row, id }) },
+          note || undefined,
+        )
       } catch (e) {
         if (here) dispatch({ type: 'REMOVE_ROW', payload: row.id })
         const msg = e instanceof Error ? e.message : 'Save failed'
@@ -582,6 +587,9 @@ export default function Monthly() {
     },
     [retrying, saveQuick],
   )
+
+  // Read at render: a toast only ever appears after the card has laid out.
+  const quickTop = quickOpen && tab !== 'bud' ? quickPopRef.current?.getBoundingClientRect().top : undefined
 
   return (
     <div className="monthly-wrap">
@@ -683,6 +691,7 @@ export default function Monthly() {
           remember a spend. */}
       {quickOpen && tab !== 'bud' && (
         <div
+          ref={quickPopRef}
           className="quickadd-pop"
           style={keyboardInset ? { bottom: keyboardInset + 8 } : undefined}
         >
@@ -860,8 +869,13 @@ export default function Monthly() {
           role="status"
           aria-live="polite"
           data-variant={snackbar.variant}
+          // Above the quick-add card while it is open, never on top of the box.
+          style={quickTop !== undefined ? { bottom: Math.round(window.innerHeight - quickTop + 10) } : undefined}
         >
-          <span className="snack-msg">{snackbar.msg}</span>
+          <span className="snack-msg">
+            {snackbar.msg}
+            {snackbar.sub && <span className="snack-sub">{snackbar.sub}</span>}
+          </span>
           {snackbar.action && (
             <button type="button" className="snack-undo" onClick={snackbar.action.run}>
               {snackbar.action.label}
