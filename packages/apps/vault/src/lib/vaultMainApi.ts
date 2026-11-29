@@ -51,6 +51,7 @@ import {
   optAmount,
   optBool,
   optIdList,
+  personInUseMessage,
   optRef,
   optText,
   reqText,
@@ -207,24 +208,6 @@ function exportDecrypt(stored: string | null | undefined): { value: string | nul
     if (isEncryptedSensitiveField(stored)) return { value: null, undecryptable: stored }
     return { value: stored }
   }
-}
-
-function plural(n: number, one: string, many = `${one}s`) {
-  return `${n} ${n === 1 ? one : many}`
-}
-
-/** "Arun has 2 documents and 1 policy — remove or reassign them first." */
-export function personInUseMessage(
-  name: string,
-  links: { documents: number; policies: number; covered: number; nominee: number },
-): string {
-  const parts: string[] = []
-  if (links.documents) parts.push(plural(links.documents, 'document'))
-  if (links.policies) parts.push(plural(links.policies, 'policy', 'policies'))
-  if (links.covered) parts.push(`cover on ${plural(links.covered, 'policy', 'policies')}`)
-  if (links.nominee) parts.push(`${links.nominee === 1 ? 'a nominee entry' : `${links.nominee} nominee entries`}`)
-  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]
-  return `${name || 'This person'} has ${list} — remove or reassign them first.`
 }
 
 /** Banking row as the browser sees it: no secret values, only whether each is set. */
@@ -1000,6 +983,8 @@ export async function handleVaultApi(
         if (body.expiry !== undefined) update.expiry = optDate(body.expiry)
         const notes = optText(body.notes, 'Notes', 5000)
         if (notes !== undefined) update.notes = notes
+        // An empty SET is an SQL error; nothing to change is simply done.
+        if (!Object.keys(update).length) return ok(res, true, traceId)
         await updateDocument(scopeOrgId, docUuid, update as Parameters<typeof updateDocument>[2])
         return ok(res, true, traceId)
       }

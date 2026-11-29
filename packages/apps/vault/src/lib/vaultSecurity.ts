@@ -172,3 +172,32 @@ export function optIdList(v: unknown, label: string): string[] | undefined {
   }
   return v as string[]
 }
+
+/**
+ * The org this request acts on: the session's, while the user is still a
+ * member; otherwise the user's default org (the same rule sign-in uses in
+ * `applyDefaultOrgToSession`), so an old session without `activeOrgId` keeps
+ * working. `null` when the user belongs to no org at all.
+ */
+export function resolveOrg(sessionOrgId: string | undefined, access: { orgIds: string[] }): string | null {
+  if (sessionOrgId && access.orgIds.includes(sessionOrgId)) return sessionOrgId
+  return access.orgIds[0] ?? null
+}
+
+function plural(n: number, one: string, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+/** "Arun has 2 documents and 1 policy — remove or reassign them first." */
+export function personInUseMessage(
+  name: string,
+  links: { documents: number; policies: number; covered: number; nominee: number },
+): string {
+  const parts: string[] = []
+  if (links.documents) parts.push(plural(links.documents, 'document'))
+  if (links.policies) parts.push(plural(links.policies, 'policy', 'policies'))
+  if (links.covered) parts.push(`cover on ${plural(links.covered, 'policy', 'policies')}`)
+  if (links.nominee) parts.push(`${links.nominee === 1 ? 'a nominee entry' : `${links.nominee} nominee entries`}`)
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]
+  return `${name || 'This person'} has ${list} — remove or reassign them first.`
+}

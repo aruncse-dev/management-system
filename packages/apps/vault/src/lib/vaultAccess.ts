@@ -29,14 +29,3 @@ export async function loadVaultAccess(email: string, opts: { fresh?: boolean } =
   }
   return access
 }
-
-/**
- * The org this request acts on: the session's, while the user is still a
- * member; otherwise the user's default org (the same rule sign-in uses in
- * `applyDefaultOrgToSession`), so an old session without `activeOrgId` keeps
- * working. `null` when the user belongs to no org at all.
- */
-export function resolveOrg(sessionOrgId: string | undefined, access: VaultAccess): string | null {
-  if (sessionOrgId && access.orgIds.includes(sessionOrgId)) return sessionOrgId
-  return access.orgIds[0] ?? null
-}
