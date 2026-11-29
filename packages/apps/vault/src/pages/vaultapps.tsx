@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Check, Copy, Globe, GraduationCap, Layers3, Lock, Plus, Search, AppWindow } from 'lucide-react'
-import { api, type RawVaultAppRow } from '../api'
+import { Copy, Globe, GraduationCap, Layers3, Lock, Plus, Search, AppWindow } from 'lucide-react'
+import { api, type AppSecretField, type RawVaultAppRow } from '../api'
 import { FormField, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, openExternal } from '../ui'
+import { useVaultLock } from '../vaultLock'
+import { copyToClipboard } from '../clipboard'
+import { useVaultToast } from '../components/VaultToast'
+import { IconButton, SecretInput, SecretRow, secretPayload, type SecretEdit } from '../components/secrets'
 
 type AppFormState = {
   app_uuid: string
@@ -9,11 +13,13 @@ type AppFormState = {
   category: string
   logo: string
   app_link: string
-  username: string
-  password: string
   two_factor_enabled: boolean
   notes: string
 }
+
+type SecretEdits = Record<AppSecretField, SecretEdit>
+const KEEP_ALL: SecretEdits = { username: { mode: 'keep' }, password: { mode: 'keep' } }
+const SECRET_LABELS: Record<AppSecretField, string> = { username: 'Username', password: 'Password' }
 
 const EMPTY_FORM: AppFormState = {
   app_uuid: '',
@@ -21,8 +27,6 @@ const EMPTY_FORM: AppFormState = {
   category: '',
   logo: '',
   app_link: '',
-  username: '',
-  password: '',
   two_factor_enabled: false,
   notes: '',
 }
@@ -34,15 +38,9 @@ function toForm(row: RawVaultAppRow): AppFormState {
     category: row.category || '',
     logo: row.logo || '',
     app_link: row.app_link || '',
-    username: row.username || '',
-    password: row.password || '',
     two_factor_enabled: !!row.two_factor_enabled,
     notes: row.notes || '',
   }
-}
-
-function masked(text: string) {
-  return text ? '••••••••' : '-'
 }
 
 function normalizeBoolean(value: boolean) {
@@ -72,7 +70,12 @@ export default function VaultAppsPage() {
   const [saving, setSaving] = useState(false)
   const [editingUuid, setEditingUuid] = useState('')
   const [detail, setDetail] = useState<RawVaultAppRow | null>(null)
-  const [toast, setToast] = useState('')
+  const toast = useVaultToast()
+  const [secretEdits, setSecretEdits] = useState<SecretEdits>(KEEP_ALL)
+  const [revealed, setRevealed] = useState<Record<string, string>>({})
+  const [revealBusy, setRevealBusy] = useState(false)
+  const { lockEpoch, withUnlock } = useVaultLock()
+  useEffect(() => { setRevealed({}) }, [lockEpoch])
   const [deleteUuid, setDeleteUuid] = useState('')
   const [deleteConfirm, setDeleteConfirm] = useState(false)
 
@@ -97,7 +100,6 @@ export default function VaultAppsPage() {
     return rows.filter(row => [
       row.app_name,
       row.category,
-      row.username,
       row.app_link,
       row.notes,
     ].join(' ').toLowerCase().includes(q))
@@ -125,6 +127,8 @@ export default function VaultAppsPage() {
     setMode('add')
     setEditingUuid('')
     setForm(EMPTY_FORM)
+    setSecretEdits(KEEP_ALL)
+    setError('')
     setDeleteConfirm(false)
     setDeleteUuid('')
   }
@@ -133,6 +137,8 @@ export default function VaultAppsPage() {
     setMode('edit')
     setEditingUuid(row.app_uuid)
     setForm(toForm(row))
+    setSecretEdits(KEEP_ALL)
+    setError('')
     setDeleteConfirm(false)
     setDeleteUuid(row.app_uuid)
   }
@@ -141,13 +147,15 @@ export default function VaultAppsPage() {
     setMode(null)
     setEditingUuid('')
     setForm(EMPTY_FORM)
+    setSecretEdits(KEEP_ALL)
+    setError('')
     setDeleteConfirm(false)
     setDeleteUuid('')
   }
 
   const save = async () => {
     if (!form.app_name.trim()) {
-      setError('app_name is required')
+      setError('App name is required')
       return
     }
     setSaving(true)
@@ -159,15 +167,16 @@ export default function VaultAppsPage() {
         category: form.category.trim(),
         logo: form.logo.trim(),
         app_link: form.app_link.trim(),
-        username: form.username.trim(),
-        password: form.password,
         two_factor_enabled: form.two_factor_enabled,
         notes: form.notes.trim(),
       }
+      // Only changed secrets travel; untouched ones stay as stored.
+      const { values, clear } = secretPayload(secretEdits)
+      if (values.username !== undefined) values.username = values.username.trim()
       if (mode === 'edit') {
-        await api.updateApp({ ...payload, app_uuid: editingUuid })
+        await api.updateApp({ ...payload, ...values, app_uuid: editingUuid, ...(clear.length ? { clear_fields: clear } : {}) })
       } else {
-        await api.addApp(payload)
+        await api.addApp({ ...payload, ...values })
       }
       await load()
       closeForm()
@@ -184,9 +193,9 @@ export default function VaultAppsPage() {
     try {
       await api.deleteApp(targetUuid)
       await load()
-      if (detail?.app_uuid === targetUuid) setDetail(null)
-      setToast('App deleted')
-      window.setTimeout(() => setToast(''), 1400)
+      if (detail?.app_uuid === targetUuid) closeDetail()
+      if (mode) closeForm()
+      toast.show('App deleted')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Delete failed')
     } finally {
@@ -206,11 +215,43 @@ export default function VaultAppsPage() {
     await confirmDelete(appUuid)
   }
 
+  const closeDetail = () => {
+    setDetail(null)
+    setRevealed({})
+    setDeleteConfirm(false)
+    setDeleteUuid('')
+    setError('')
+  }
+
   const copy = async (label: string, text: string) => {
     if (!text) return
-    await navigator.clipboard.writeText(text)
-    setToast(`${label} copied`)
-    window.setTimeout(() => setToast(''), 1400)
+    const ok = await copyToClipboard(text)
+    toast.show(ok ? `${label} copied` : `Couldn't copy ${label} — the browser blocked the clipboard`, ok ? 'ok' : 'error')
+  }
+
+  const fetchSecret = async (row: RawVaultAppRow, field: AppSecretField): Promise<string | undefined> => {
+    const key = `${row.app_uuid}:${field}`
+    if (revealed[key] !== undefined) return revealed[key]
+    setRevealBusy(true)
+    try {
+      const out = await withUnlock(() => api.revealField('app', row.app_uuid, field))
+      if (!out) return undefined
+      setRevealed(prev => ({ ...prev, [key]: out.value }))
+      return out.value
+    } catch (e) {
+      toast.show(e instanceof Error ? e.message : 'Could not load that value', 'error')
+      return undefined
+    } finally {
+      setRevealBusy(false)
+    }
+  }
+
+  const copySecret = async (row: RawVaultAppRow, field: AppSecretField) => {
+    const value = await fetchSecret(row, field)
+    if (value === undefined) return
+    const ok = await copyToClipboard(value, { secret: true })
+    const label = SECRET_LABELS[field]
+    toast.show(ok ? `${label} copied · clears in 30 s` : `Couldn't copy ${label} — the browser blocked the clipboard`, ok ? 'ok' : 'error')
   }
 
   return (
@@ -235,7 +276,7 @@ export default function VaultAppsPage() {
       </SectionBlock>
       <Spacer size={12} />
 
-      {error && <div className="settings-alert">⚠ {error}</div>}
+      {error && !mode && !detail && <div className="settings-alert">⚠ {error}</div>}
       {loading ? (
         <div className="ui-kit-loading ui-kit-loading--page">Loading…</div>
       ) : (
@@ -327,6 +368,7 @@ export default function VaultAppsPage() {
         <ModalShell
           title={mode === 'add' ? 'Add App' : 'Edit App'}
           onClose={closeForm}
+          error={error}
           footer={
             <ModalActions
               secondaryLabel="Cancel"
@@ -351,12 +393,21 @@ export default function VaultAppsPage() {
             <FormField label="App Link">
               <input className="form-inp" value={form.app_link} onChange={e => setForm(f => ({ ...f, app_link: e.target.value }))} />
             </FormField>
-            <FormField label="Username">
-              <input className="form-inp" value={form.username} onChange={e => setForm(f => ({ ...f, username: e.target.value }))} />
-            </FormField>
-            <FormField label="Password">
-              <input className="form-inp" type="password" value={form.password} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} />
-            </FormField>
+            {(['username', 'password'] as const).map(field => {
+              const current = rows.find(r => r.app_uuid === editingUuid)
+              const isSet = mode === 'edit' && Boolean(field === 'username' ? current?.has_username : current?.has_password)
+              return (
+                <FormField key={field} label={SECRET_LABELS[field]}>
+                  <SecretInput
+                    label={SECRET_LABELS[field]}
+                    isSet={isSet}
+                    edit={secretEdits[field]}
+                    onChange={next => setSecretEdits(prev => ({ ...prev, [field]: next }))}
+                    type={field === 'password' ? 'password' : 'text'}
+                  />
+                </FormField>
+              )
+            })}
             <FormField label="Two Factor Enabled">
               <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, color: 'var(--text)', fontWeight: 550 }}>
                 <input type="checkbox" checked={form.two_factor_enabled} onChange={e => setForm(f => ({ ...f, two_factor_enabled: e.target.checked }))} />
@@ -373,14 +424,16 @@ export default function VaultAppsPage() {
       {detail && (
         <ModalShell
           title={detail.app_name || 'Untitled App'}
-          onClose={() => setDetail(null)}
+          onClose={closeDetail}
+          error={error}
           footer={
             <ModalActions
               secondaryLabel="Edit"
               primaryLabel="Open"
               onSecondary={() => {
-                setDetail(null)
-                startEdit(detail)
+                const row = detail
+                closeDetail()
+                startEdit(row)
               }}
               onPrimary={() => {
                 if (detail.app_link) openExternal(detail.app_link)
@@ -392,9 +445,24 @@ export default function VaultAppsPage() {
           <div style={{ display: 'grid', gap: 18 }}>
             <div style={{ display: 'grid', gap: 12 }}>
               {detail.category && <RowDetail label="Category" value={detail.category} />}
-              {detail.app_link && <RowDetail label="Launch URL" value={detail.app_link} action={<button type="button" className="ui-kit-btn ui-kit-btn--soft ui-kit-btn-inline" onClick={() => copy('URL', detail.app_link)} title="Copy URL" aria-label="Copy URL"><Copy size={14} /></button>} />}
-              {detail.username && <RowDetail label="Username" value={detail.username} action={<button type="button" className="ui-kit-btn ui-kit-btn--soft ui-kit-btn-inline" onClick={() => copy('Username', detail.username)} title="Copy username" aria-label="Copy username"><Copy size={14} /></button>} />}
-              {detail.password && <RowDetail label="Password" value={masked(detail.password)} action={<button type="button" className="ui-kit-btn ui-kit-btn--soft ui-kit-btn-inline" onClick={() => copy('Password', detail.password)} title="Copy password" aria-label="Copy password"><Copy size={14} /></button>} />}
+              {detail.app_link && <RowDetail label="Launch URL" value={detail.app_link} action={<IconButton label="Copy URL" onClick={() => void copy('URL', detail.app_link)}><Copy size={15} /></IconButton>} />}
+              {(['username', 'password'] as const)
+                .filter(field => (field === 'username' ? detail.has_username : detail.has_password))
+                .map(field => (
+                  <SecretRow
+                    key={field}
+                    label={SECRET_LABELS[field]}
+                    revealed={revealed[`${detail.app_uuid}:${field}`]}
+                    busy={revealBusy}
+                    onReveal={() => void fetchSecret(detail, field)}
+                    onHide={() => setRevealed(prev => {
+                      const next = { ...prev }
+                      delete next[`${detail.app_uuid}:${field}`]
+                      return next
+                    })}
+                    onCopy={() => void copySecret(detail, field)}
+                  />
+                ))}
               {detail.two_factor_enabled && <RowDetail label="2FA" value={normalizeBoolean(!!detail.two_factor_enabled)} />}
               {detail.notes && <RowDetail label="Notes" value={detail.notes} />}
             </div>
@@ -402,12 +470,7 @@ export default function VaultAppsPage() {
         </ModalShell>
       )}
 
-      {toast && (
-        <div style={{ position: 'fixed', left: '50%', bottom: 18, transform: 'translateX(-50%)', zIndex: 500, background: '#ECFDF5', color: '#166534', border: '1px solid #BBF7D0', borderRadius: 999, padding: '10px 14px', fontSize: 12, fontWeight: 600, boxShadow: '0 12px 28px rgba(22, 101, 52, .14)', display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Check size={14} />
-          <span>{toast}</span>
-        </div>
-      )}
+      {toast.node}
     </div>
   )
 }

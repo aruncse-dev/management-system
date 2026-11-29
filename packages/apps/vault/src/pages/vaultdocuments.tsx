@@ -17,6 +17,8 @@ import {
 import { api, type DocumentRow, type PersonRow } from '../api'
 import { FormField, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, TransactionCard, externalLinkClick, openExternal } from '../ui'
 import { maskTail } from '../utils'
+import { copyToClipboard } from '../clipboard'
+import { useVaultToast } from '../components/VaultToast'
 
 const DOC_TYPES = ['Aadhaar', 'PAN', 'Passport', 'DL', 'Voter ID', 'Birth Certificate', 'Other'] as const
 
@@ -139,6 +141,7 @@ export default function VaultDocumentsPage() {
   const [saving, setSaving] = useState(false)
   const [copied, setCopied] = useState<string | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState(false)
+  const toast = useVaultToast()
 
   const load = async () => {
     setLoading(true)
@@ -180,13 +183,19 @@ export default function VaultDocumentsPage() {
     setForm(EMPTY)
     setCopied(null)
     setDeleteConfirm(false)
+    setError('')
   }
 
-  const copyDocNumber = (text: string, uuid: string) => {
-    void navigator.clipboard.writeText(text).then(() => {
+  /** ID numbers (Aadhaar, PAN…) are treated as secrets: cleared from the clipboard after 30 s. */
+  const copyDocNumber = async (text: string, uuid: string) => {
+    const ok = await copyToClipboard(text, { secret: true })
+    if (ok) {
       setCopied(uuid)
       window.setTimeout(() => setCopied(null), 1500)
-    })
+      toast.show('Document number copied · clears in 30 s')
+    } else {
+      toast.show("Couldn't copy — the browser blocked the clipboard", 'error')
+    }
   }
 
   const save = async () => {
@@ -267,7 +276,7 @@ export default function VaultDocumentsPage() {
             </select>
           </FormField>
           <SearchField value={search} placeholder="Search…" onChange={setSearch} onClear={() => setSearch('')} prefix={<Search size={14} />} />
-          {error && <div className="settings-alert">⚠ {error}</div>}
+          {error && !mode && <div className="settings-alert">⚠ {error}</div>}
           {loading ? (
             <div className="muted" style={{ fontSize: 13 }}>Loading…</div>
           ) : (
@@ -318,6 +327,7 @@ export default function VaultDocumentsPage() {
         <ModalShell
           title={mode === 'add' ? 'Add document' : 'Edit document'}
           onClose={closeForm}
+          error={error}
           footer={
             <ModalActions
               secondaryLabel="Cancel"
@@ -353,7 +363,7 @@ export default function VaultDocumentsPage() {
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <input className="form-inp" style={{ flex: 1 }} value={form.doc_number} onChange={e => setForm(f => ({ ...f, doc_number: e.target.value }))} />
                 {form.doc_number.trim() ? (
-                  <button type="button" className="ui-kit-btn ui-kit-btn--soft" title="Copy" onClick={() => copyDocNumber(form.doc_number.trim(), copyKey)}>
+                  <button type="button" className="ui-kit-btn ui-kit-btn--soft" title="Copy" onClick={() => void copyDocNumber(form.doc_number.trim(), copyKey)}>
                     <Copy size={14} />
                     {copied === copyKey ? <span style={{ marginLeft: 4, fontSize: 11 }}>Copied</span> : null}
                   </button>
@@ -389,6 +399,7 @@ export default function VaultDocumentsPage() {
           </form>
         </ModalShell>
       )}
+      {toast.node}
     </div>
   )
 }

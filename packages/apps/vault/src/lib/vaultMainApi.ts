@@ -27,6 +27,7 @@ import {
   addPerson,
   updatePerson,
   deletePerson,
+  getPersonLinkCounts,
   getDocuments,
   addDocument,
   updateDocument,
@@ -943,6 +944,12 @@ export async function handleVaultApi(
         if (!uuid) return fail(res, 400, 'Missing person_uuid', traceId)
         const person = await getPerson(scopeOrgId, uuid)
         if (!person) return fail(res, 404, 'Person not found', traceId)
+        // `check_only`: the sheet asks first, so it can explain before the confirm.
+        if (body.check_only === true) {
+          const links = await getPersonLinkCounts(scopeOrgId, uuid)
+          const inUse = Boolean(links.documents || links.policies || links.covered || links.nominee)
+          return ok(res, { in_use: inUse, links, message: inUse ? personInUseMessage(person.name, links) : '' }, traceId)
+        }
         const result = await deletePerson(scopeOrgId, uuid)
         if (!result.deleted) {
           return res.status(409).json({

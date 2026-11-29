@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
-  Check, Copy, Search, ShieldPlus, Plus, HeartPulse, Shield, Sparkles,
+  Copy, Search, ShieldPlus, Plus, HeartPulse, Shield, Sparkles,
   Car, ExternalLink, Home, Plane, ReceiptText, Wallet,
 } from 'lucide-react'
 import { api, type PersonRow, type RawInsuranceRow, type RawInsurancePremiumRow } from '../api'
 import {
   FilterChips, FormField, HoldingCard, KpiCard, KpiGrid, LoadingState,
   ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer,
-  openExternal,
+  openExternal, ConfirmDialog,
 } from '../ui'
+import { copyToClipboard } from '../clipboard'
+import { useVaultToast } from '../components/VaultToast'
 import {
+  indiaToday,
   POLICY_TYPES, POLICY_TYPE_LABELS, PREMIUM_MODES, PREMIUM_MODE_LABELS,
   policyTypeFields, policyTypeLabel as sharedPolicyTypeLabel,
 } from '@fintracker-vault/utils'
@@ -175,6 +178,9 @@ function policyTypeIcon(value: string) {
  * did not pay is overdue, not quietly renewed — so it gets the loudest tone.
  */
 function dueBadge(row: RawInsuranceRow): { text: string; tone: string } | null {
+  // Lapsed, paid-up and matured policies have nothing to pay: no due date and
+  // no overdue chip (the status chip says what they are).
+  if ((row.status || 'active') !== 'active') return null
   const d = row.days_until_due
   if (!row.next_due || d === null || d === undefined) {
     if ((row.premium_mode || '').toLowerCase().startsWith('single')) {
@@ -332,7 +338,9 @@ export default function VaultInsurancePage() {
   const [editingId, setEditingId] = useState('')
   const [saving, setSaving] = useState(false)
   const [detail, setDetail] = useState<RawInsuranceRow | null>(null)
-  const [toast, setToast] = useState('')
+  const toast = useVaultToast()
+  /** The premium row waiting for "Remove"/"Unlink" to be confirmed. */
+  const [removeTarget, setRemoveTarget] = useState<RawInsurancePremiumRow | null>(null)
   const [deleteId, setDeleteId] = useState('')
   const [deleteConfirm, setDeleteConfirm] = useState(false)
 
@@ -484,13 +492,14 @@ export default function VaultInsurancePage() {
         app_uuid: form.app_uuid.trim(),
         policy_number: form.policy_number.trim(),
         policy_owner: form.policy_owner.trim(),
-        premium_amount: form.premium_amount ? Number(form.premium_amount) : 0,
+        // Blank stays blank (saved as no figure), never ₹0.
+        premium_amount: form.premium_amount.trim() === '' ? '' : Number(form.premium_amount),
         premium_mode: form.premium_mode.trim(),
         payment_method: form.payment_method.trim(),
         issue_date: form.issue_date.trim(),
         maturity_date: form.maturity_date.trim(),
-        sum_assured: form.sum_assured ? Number(form.sum_assured) : 0,
-        cash_value: form.cash_value ? Number(form.cash_value) : 0,
+        sum_assured: form.sum_assured.trim() === '' ? '' : Number(form.sum_assured),
+        cash_value: form.cash_value.trim() === '' ? '' : Number(form.cash_value),
         nominee_name: form.nominee_name.trim(),
         notes: form.notes.trim(),
         person_uuid: form.person_uuid.trim(),
@@ -527,8 +536,8 @@ export default function VaultInsurancePage() {
       await api.deleteInsuranceEntry(targetId)
       await load()
       if (detail?.id === targetId) setDetail(null)
-      setToast('Policy deleted')
-      window.setTimeout(() => setToast(''), 1400)
+      if (mode) closeForm()
+      toast.show('Policy deleted')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Delete failed')
     } finally {
@@ -551,11 +560,13 @@ export default function VaultInsurancePage() {
     const policy = rows.find(r => r.id === policyId)
     setPremiumForm({
       policy_id: policyId,
-      date: new Date().toISOString().slice(0, 10),
+      // India's date: `toISOString()` is UTC and said yesterday until 05:30 IST.
+      date: indiaToday(),
       // Pre-fill the contracted premium; the user can correct it.
       amount: policy?.premium_amount ? String(policy.premium_amount) : '',
       note: '',
     })
+    setError('')
     setPremiumMode('add')
   }
 
@@ -575,8 +586,7 @@ export default function VaultInsurancePage() {
       })
       await load()
       setPremiumMode(null)
-      setToast('Premium recorded')
-      window.setTimeout(() => setToast(''), 1400)
+      toast.show('Premium recorded')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not record premium')
     } finally {
@@ -584,16 +594,17 @@ export default function VaultInsurancePage() {
     }
   }
 
-  const removePremium = async (id: string) => {
+  const removePremium = async (row: RawInsurancePremiumRow) => {
     setSaving(true)
     setError('')
     try {
-      await api.deleteInsurancePremium(id)
+      await api.deleteInsurancePremium(row.id)
       await load()
-      setToast('Premium removed')
-      window.setTimeout(() => setToast(''), 1400)
+      setRemoveTarget(null)
+      toast.show(row.mirrored ? 'Unlinked from FinTracker' : 'Premium removed')
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not remove premium')
+      setRemoveTarget(null)
+      toast.show(e instanceof Error ? e.message : 'Could not remove premium', 'error')
     } finally {
       setSaving(false)
     }
@@ -681,7 +692,7 @@ export default function VaultInsurancePage() {
         </button>
       </nav>
 
-      {error && <div className="settings-alert">⚠ {error}</div>}
+      {error && !mode && !premiumMode && !detail && <div className="settings-alert">⚠ {error}</div>}
 
       {tab === 'policies' && (
         <>
@@ -801,11 +812,11 @@ export default function VaultInsurancePage() {
                           <button
                             type="button"
                             className="ui-kit-btn ui-kit-btn--soft"
-                            onClick={() => void removePremium(row.id)}
+                            onClick={() => setRemoveTarget(row)}
                             disabled={saving}
                             style={{ fontSize: 11 }}
                           >
-                            Remove
+                            {row.mirrored ? 'Unlink' : 'Remove'}
                           </button>
                         }
                       />
@@ -844,6 +855,7 @@ export default function VaultInsurancePage() {
         <ModalShell
           title={mode === 'add' ? 'Add Insurance Policy' : 'Edit Insurance Policy'}
           onClose={closeForm}
+          error={error}
           footer={
             <ModalActions
               secondaryLabel="Cancel"
@@ -1058,7 +1070,8 @@ export default function VaultInsurancePage() {
       {premiumMode && (
         <ModalShell
           title="Record premium"
-          onClose={() => setPremiumMode(null)}
+          onClose={() => { setPremiumMode(null); setError('') }}
+          error={error}
           footer={
             <ModalActions
               secondaryLabel="Cancel"
@@ -1110,7 +1123,8 @@ export default function VaultInsurancePage() {
       {detail && (
         <ModalShell
           title={detail.plan_name || detail.policy_owner || 'Insurance Policy'}
-          onClose={() => setDetail(null)}
+          onClose={() => { setDetail(null); setError('') }}
+          error={error}
           footer={
             <ModalActions
               secondaryLabel="Edit"
@@ -1167,8 +1181,10 @@ export default function VaultInsurancePage() {
                   <button
                     type="button"
                     className="ui-kit-btn ui-kit-btn--soft ui-kit-btn-inline"
-                    onClick={() => void navigator.clipboard.writeText(detail.policy_number)}
-                    style={{ width: 32, height: 32, padding: 0, justifyContent: 'center', flexShrink: 0 }}
+                    onClick={() => void copyToClipboard(detail.policy_number).then(ok =>
+                      toast.show(ok ? 'Policy number copied' : "Couldn't copy — the browser blocked the clipboard", ok ? 'ok' : 'error'),
+                    )}
+                    style={{ width: 44, height: 44, padding: 0, justifyContent: 'center', flexShrink: 0 }}
                     aria-label="Copy policy number"
                     title="Copy policy number"
                   >
@@ -1193,12 +1209,21 @@ export default function VaultInsurancePage() {
         </ModalShell>
       )}
 
-      {toast && (
-        <div style={{ position: 'fixed', left: '50%', bottom: 18, transform: 'translateX(-50%)', zIndex: 500, background: '#ECFDF5', color: '#166534', border: '1px solid #BBF7D0', borderRadius: 999, padding: '10px 14px', fontSize: 12, fontWeight: 600, boxShadow: '0 12px 28px rgba(22, 101, 52, .14)', display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Check size={14} />
-          <span>{toast}</span>
-        </div>
-      )}
+      <ConfirmDialog
+        open={Boolean(removeTarget)}
+        title={removeTarget?.mirrored ? 'Unlink from FinTracker?' : 'Remove this premium?'}
+        description={
+          removeTarget?.mirrored
+            ? 'This premium came from a FinTracker transaction. Unlinking removes it from this policy\'s premiums; the transaction itself stays in FinTracker, no longer linked to the policy.'
+            : `Remove the ${removeTarget ? INR(removeTarget.amount || 0) : ''} premium recorded on ${removeTarget ? fmtDate(removeTarget.date) : ''}? This cannot be undone.`
+        }
+        confirmText={removeTarget?.mirrored ? 'Unlink' : 'Remove'}
+        busy={saving}
+        onConfirm={() => (removeTarget ? removePremium(removeTarget) : undefined)}
+        onCancel={() => setRemoveTarget(null)}
+      />
+
+      {toast.node}
 
     </div>
   )

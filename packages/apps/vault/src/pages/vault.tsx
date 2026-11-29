@@ -1,35 +1,47 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Check, Copy, ExternalLink, Landmark, Plus, Search } from 'lucide-react'
-import { api, type RawBankingRow } from '../api'
+import { Copy, ExternalLink, Landmark, Plus, Search } from 'lucide-react'
+import { api, BANK_SECRET_FIELDS, type BankSecretField, type RawBankingRow } from '../api'
 import { FormField, HoldingCard, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, openExternal } from '../ui'
-import { maskTail } from '../utils'
+import { useVaultLock } from '../vaultLock'
+import { copyToClipboard } from '../clipboard'
+import { useVaultToast } from '../components/VaultToast'
+import { IconButton, SecretInput, SecretRow, secretPayload, type SecretEdit } from '../components/secrets'
 
 type BankingFormState = {
   account_holder_name: string
   bank_name: string
   app_uuid: string
-  account_no: string
   ifsc: string
-  cif: string
-  username: string
-  password: string
-  transaction_password: string
-  profile_password: string
-  mpin: string
 }
 
 const EMPTY_FORM: BankingFormState = {
   account_holder_name: '',
   bank_name: '',
   app_uuid: '',
-  account_no: '',
   ifsc: '',
-  cif: '',
-  username: '',
-  password: '',
-  transaction_password: '',
-  profile_password: '',
-  mpin: '',
+}
+
+/** Secrets in the form: untouched ("keep") unless the user taps Change or Remove. */
+type SecretEdits = Record<BankSecretField, SecretEdit>
+
+const KEEP_ALL: SecretEdits = {
+  account_no: { mode: 'keep' },
+  cif: { mode: 'keep' },
+  username: { mode: 'keep' },
+  password: { mode: 'keep' },
+  transaction_password: { mode: 'keep' },
+  profile_password: { mode: 'keep' },
+  mpin: { mode: 'keep' },
+}
+
+const SECRET_LABELS: Record<BankSecretField, string> = {
+  account_no: 'Account No.',
+  cif: 'CIF',
+  username: 'Username',
+  password: 'Password',
+  transaction_password: 'Transaction Password',
+  profile_password: 'Profile Password',
+  mpin: 'MPIN',
 }
 
 function toForm(row: RawBankingRow): BankingFormState {
@@ -37,35 +49,25 @@ function toForm(row: RawBankingRow): BankingFormState {
     account_holder_name: row.account_holder_name || '',
     bank_name: row.bank_name || '',
     app_uuid: row.app_uuid || '',
-    account_no: row.account_no || '',
     ifsc: row.ifsc || '',
-    cif: row.cif || '',
-    username: row.username || '',
-    password: row.password || '',
-    transaction_password: row.transaction_password || '',
-    profile_password: row.profile_password || '',
-    mpin: row.mpin || '',
   }
 }
 
-async function copyText(text: string) {
-  if (!text) return
-  await navigator.clipboard.writeText(text)
+function hasSecret(row: RawBankingRow | null | undefined, field: BankSecretField): boolean {
+  if (!row) return false
+  return Boolean(row[`has_${field}` as const])
 }
 
-function isSensitiveLabel(label: string) {
-  return ['Password', 'Transaction Password', 'Profile Password', 'MPIN'].includes(label)
+/** "••1234" for the card and the detail sheet; the full number needs an unlock. */
+function maskedAccountNo(row: RawBankingRow): string {
+  if (row.account_no_last4) return `•••• ${row.account_no_last4}`
+  return row.has_account_no ? '••••' : '-'
 }
 
-function maskedValue(label: string, value: string) {
-  if (!isSensitiveLabel(label)) return value
-  return value ? '••••••••' : '-'
-}
-
-function summaryText(row: RawBankingRow) {
+function summaryText(row: RawBankingRow, accountNo: string) {
   return [
     `Account Holder Name:${row.account_holder_name || ''}`,
-    `Account Number:${row.account_no || ''}`,
+    `Account Number:${accountNo || ''}`,
     `Bank Name:${row.bank_name || ''}`,
     `IFSC Code:${row.ifsc || ''}`,
   ].join('\n')
@@ -85,8 +87,15 @@ export function VaultBankingPage() {
   const [form, setForm] = useState<BankingFormState>(EMPTY_FORM)
   const [editingId, setEditingId] = useState('')
   const [saving, setSaving] = useState(false)
-  const [toast, setToast] = useState('')
+  const toast = useVaultToast()
   const [search, setSearch] = useState('')
+  const [secretEdits, setSecretEdits] = useState<SecretEdits>(KEEP_ALL)
+  /** Revealed secrets for the open detail sheet, keyed `${id}:${field}`. Forgotten on lock and on close. */
+  const [revealed, setRevealed] = useState<Record<string, string>>({})
+  const [revealBusy, setRevealBusy] = useState(false)
+  const { lockEpoch, withUnlock } = useVaultLock()
+
+  useEffect(() => { setRevealed({}) }, [lockEpoch])
   const [deleteId, setDeleteId] = useState('')
   const [deleteConfirm, setDeleteConfirm] = useState(false)
 
@@ -113,16 +122,14 @@ export function VaultBankingPage() {
     return rows.filter(row => {
       const text = [
         row.account_holder_name,
-      row.bank_name,
-      row.app_uuid,
-      row.account_no,
-      row.ifsc,
-      row.cif,
-      row.username,
-    ].join(' ').toLowerCase()
+        row.bank_name,
+        row.account_no_last4,
+        row.ifsc,
+        apps.find(a => a.app_uuid === row.app_uuid)?.app_name || '',
+      ].join(' ').toLowerCase()
       return text.includes(q)
     })
-  }, [rows, search])
+  }, [rows, search, apps])
 
   /**
    * Accounts grouped by whose they are.
@@ -147,6 +154,8 @@ export function VaultBankingPage() {
     setMode('add')
     setEditingId('')
     setForm(EMPTY_FORM)
+    setSecretEdits(KEEP_ALL)
+    setError('')
     setDeleteConfirm(false)
     setDeleteId('')
   }
@@ -155,6 +164,8 @@ export function VaultBankingPage() {
     setMode('edit')
     setEditingId(row.id)
     setForm(toForm(row))
+    setSecretEdits(KEEP_ALL)
+    setError('')
     setDeleteConfirm(false)
     setDeleteId(row.id)
   }
@@ -163,18 +174,34 @@ export function VaultBankingPage() {
     setMode(null)
     setEditingId('')
     setForm(EMPTY_FORM)
+    setSecretEdits(KEEP_ALL)
+    setError('')
     setDeleteConfirm(false)
     setDeleteId('')
   }
 
   const saveForm = async () => {
+    if (!form.bank_name.trim()) {
+      setError('Bank name is required')
+      return
+    }
     setSaving(true)
     setError('')
     try {
+      // Only secrets the user changed are sent. A blank or untouched one is
+      // left out, and the server keeps the stored value.
+      const { values, clear } = secretPayload(secretEdits)
+      const base = {
+        account_holder_name: form.account_holder_name.trim(),
+        bank_name: form.bank_name.trim(),
+        app_uuid: form.app_uuid,
+        ifsc: form.ifsc.trim().toUpperCase(),
+        ...values,
+      }
       if (mode === 'edit') {
-        await api.updateBankingEntry({ id: editingId, ...form })
+        await api.updateBankingEntry({ id: editingId, ...base, ...(clear.length ? { clear_fields: clear } : {}) })
       } else {
-        await api.addBankingEntry(form)
+        await api.addBankingEntry(base)
       }
       await load()
       closeForm()
@@ -191,9 +218,9 @@ export function VaultBankingPage() {
     try {
       await api.deleteBankingEntry(targetId)
       await load()
-      if (detail?.id === targetId) setDetail(null)
-      setToast('Entry deleted')
-      window.setTimeout(() => setToast(''), 1400)
+      if (detail?.id === targetId) closeDetail()
+      if (mode) closeForm()
+      toast.show('Entry deleted')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Delete failed')
     } finally {
@@ -213,35 +240,52 @@ export function VaultBankingPage() {
     await confirmDelete(id)
   }
 
-  const copy = async (label: string, text: string) => {
-    await copyText(text)
-    const next = `${label} copied`
-    setToast(next)
-    window.setTimeout(() => setToast(''), 1400)
+  const closeDetail = () => {
+    setDetail(null)
+    setRevealed({})
+    setDeleteConfirm(false)
+    setDeleteId('')
+    setError('')
   }
 
-  const detailRows = [
-    ['Account Holder Name', detail?.account_holder_name],
-    ['Bank Name', detail?.bank_name],
-    ['Account No.', detail?.account_no],
-    ['IFSC', detail?.ifsc],
-    ['CIF', detail?.cif],
-    ['Username', detail?.username],
-    ['Password', detail?.password],
-    ['Transaction Password', detail?.transaction_password],
-    ['Profile Password', detail?.profile_password],
-    ['MPIN', detail?.mpin],
-  ].filter(([, value]) => String(value || '').trim().length > 0) as Array<[string, string]>
+  /** Copy plain (non-secret) text, e.g. the IFSC. */
+  const copyPlain = async (label: string, text: string) => {
+    const ok = await copyToClipboard(text)
+    toast.show(ok ? `${label} copied` : `Couldn't copy ${label} — the browser blocked the clipboard`, ok ? 'ok' : 'error')
+  }
 
-  const copyableLabels = new Set([
-    'Account No.',
-    'IFSC',
-    'Username',
-    'Password',
-    'Transaction Password',
-    'Profile Password',
-    'MPIN',
-  ])
+  /** Fetch one secret from the server, unlocking first if needed. */
+  const fetchSecret = async (row: RawBankingRow, field: BankSecretField): Promise<string | undefined> => {
+    const key = `${row.id}:${field}`
+    if (revealed[key] !== undefined) return revealed[key]
+    setRevealBusy(true)
+    try {
+      const out = await withUnlock(() => api.revealField('bank', row.id, field))
+      if (!out) return undefined
+      setRevealed(prev => ({ ...prev, [key]: out.value }))
+      return out.value
+    } catch (e) {
+      toast.show(e instanceof Error ? e.message : 'Could not load that value', 'error')
+      return undefined
+    } finally {
+      setRevealBusy(false)
+    }
+  }
+
+  const copySecret = async (row: RawBankingRow, field: BankSecretField) => {
+    const value = await fetchSecret(row, field)
+    if (value === undefined) return
+    const label = SECRET_LABELS[field]
+    const ok = await copyToClipboard(value, { secret: true })
+    toast.show(ok ? `${label} copied · clears in 30 s` : `Couldn't copy ${label} — the browser blocked the clipboard`, ok ? 'ok' : 'error')
+  }
+
+  const copySummary = async (row: RawBankingRow) => {
+    const accountNo = row.has_account_no ? await fetchSecret(row, 'account_no') : ''
+    if (accountNo === undefined) return
+    const ok = await copyToClipboard(summaryText(row, accountNo), { secret: Boolean(accountNo) })
+    toast.show(ok ? 'Bank details copied' : "Couldn't copy — the browser blocked the clipboard", ok ? 'ok' : 'error')
+  }
 
   return (
     <div className="ui-kit-page-shell" style={{ paddingTop: 0 }}>
@@ -260,7 +304,7 @@ export function VaultBankingPage() {
         </div>
       </SectionBlock>
       <Spacer size={12} />
-      {error && <div className="settings-alert">⚠ {error}</div>}
+      {error && !mode && !detail && <div className="settings-alert">⚠ {error}</div>}
       {loading ? (
         <div className="ui-kit-loading ui-kit-loading--page">Loading…</div>
       ) : (
@@ -284,7 +328,7 @@ export function VaultBankingPage() {
                     title={row.account_holder_name || 'Untitled'}
                     subtitle={row.bank_name || 'Bank'}
                     leftLabel="Account No."
-                    leftValue={maskTail(row.account_no) || '-'}
+                    leftValue={maskedAccountNo(row)}
                     centerLabel=" "
                     centerValue=" "
                     rightLabel="IFSC"
@@ -354,6 +398,7 @@ export function VaultBankingPage() {
         <ModalShell
           title={mode === 'add' ? 'Add Banking Entry' : 'Edit Banking Entry'}
           onClose={closeForm}
+          error={error}
           footer={
             <ModalActions
               secondaryLabel="Cancel"
@@ -376,62 +421,89 @@ export function VaultBankingPage() {
                 ))}
               </select>
             </FormField>
-            <FormField label="Account No."><input className="form-inp" value={form.account_no} onChange={e => setForm(f => ({ ...f, account_no: e.target.value }))} /></FormField>
-            <FormField label="IFSC"><input className="form-inp" value={form.ifsc} onChange={e => setForm(f => ({ ...f, ifsc: e.target.value }))} /></FormField>
-            <FormField label="CIF"><input className="form-inp" value={form.cif} onChange={e => setForm(f => ({ ...f, cif: e.target.value }))} /></FormField>
-            <FormField label="Username"><input className="form-inp" value={form.username} onChange={e => setForm(f => ({ ...f, username: e.target.value }))} /></FormField>
-            <FormField label="Password"><input className="form-inp" type="password" value={form.password} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} /></FormField>
-            <FormField label="Transaction Password"><input className="form-inp" type="password" value={form.transaction_password} onChange={e => setForm(f => ({ ...f, transaction_password: e.target.value }))} /></FormField>
-            <FormField label="Profile Password"><input className="form-inp" type="password" value={form.profile_password} onChange={e => setForm(f => ({ ...f, profile_password: e.target.value }))} /></FormField>
-            <FormField label="MPIN"><input className="form-inp" type="password" value={form.mpin} onChange={e => setForm(f => ({ ...f, mpin: e.target.value }))} /></FormField>
+            <FormField label="IFSC"><input className="form-inp" value={form.ifsc} autoCapitalize="characters" autoComplete="off" onChange={e => setForm(f => ({ ...f, ifsc: e.target.value }))} /></FormField>
+            {BANK_SECRET_FIELDS.map(field => (
+              <FormField key={field} label={SECRET_LABELS[field]}>
+                <SecretInput
+                  label={SECRET_LABELS[field]}
+                  isSet={mode === 'edit' && hasSecret(rows.find(r => r.id === editingId), field)}
+                  edit={secretEdits[field]}
+                  onChange={next => setSecretEdits(prev => ({ ...prev, [field]: next }))}
+                  type={field === 'account_no' || field === 'cif' || field === 'username' ? 'text' : 'password'}
+                  inputMode={field === 'account_no' || field === 'mpin' ? 'numeric' : 'text'}
+                />
+              </FormField>
+            ))}
           </div>
         </ModalShell>
       )}
 
       {detail && (
         <ModalShell
-          title="Banking Details"
-          onClose={() => setDetail(null)}
+          title={[detail.bank_name, detail.account_holder_name].filter(Boolean).join(' · ') || 'Banking Details'}
+          onClose={closeDetail}
+          error={error}
           footer={
             <ModalActions
               secondaryLabel="Copy"
               primaryLabel="Edit"
-              onSecondary={() => copy('Bank details', summaryText(detail))}
+              onSecondary={() => void copySummary(detail)}
               onPrimary={() => {
-                setDetail(null)
-                startEdit(detail)
+                const row = detail
+                closeDetail()
+                startEdit(row)
               }}
               leading={<button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void remove(detail.id)} disabled={saving}>{saving ? 'Deleting…' : deleteConfirm && deleteId === detail.id ? 'Confirm delete?' : 'Delete'}</button>}
             />
           }
         >
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-            {detailRows.map(([label, value]) => {
-              const canCopy = copyableLabels.has(label)
-              return (
-                <div key={label} style={{ display: 'grid', gap: 8, alignContent: 'start', padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)' }}>
-                  <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>{label}</div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <div style={{ color: 'var(--text)', fontWeight: 550, wordBreak: 'break-word', minWidth: 0 }}>{maskedValue(label, value)}</div>
-                    {canCopy && (
-                      <button type="button" className="ui-kit-btn ui-kit-btn--soft ui-kit-btn-inline" onClick={() => copy(label, value)} style={{ width: 32, height: 32, padding: 0, justifyContent: 'center', flexShrink: 0 }} aria-label={`Copy ${label}`} title={`Copy ${label}`}>
-                        <Copy size={14} />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )
-            })}
+            {([
+              ['Account Holder Name', detail.account_holder_name],
+              ['Bank Name', detail.bank_name],
+            ] as Array<[string, string]>).filter(([, v]) => (v || '').trim()).map(([label, value]) => (
+              <PlainRow key={label} label={label} value={value} />
+            ))}
+            {detail.ifsc && (
+              <PlainRow
+                label="IFSC"
+                value={detail.ifsc}
+                action={<IconButton label="Copy IFSC" onClick={() => void copyPlain('IFSC', detail.ifsc)}><Copy size={15} /></IconButton>}
+              />
+            )}
+            {BANK_SECRET_FIELDS.filter(field => hasSecret(detail, field)).map(field => (
+              <SecretRow
+                key={field}
+                label={SECRET_LABELS[field]}
+                masked={field === 'account_no' ? maskedAccountNo(detail) : '••••••••'}
+                revealed={revealed[`${detail.id}:${field}`]}
+                busy={revealBusy}
+                onReveal={() => void fetchSecret(detail, field)}
+                onHide={() => setRevealed(prev => {
+                  const next = { ...prev }
+                  delete next[`${detail.id}:${field}`]
+                  return next
+                })}
+                onCopy={() => void copySecret(detail, field)}
+              />
+            ))}
           </div>
         </ModalShell>
       )}
 
-      {toast && (
-        <div style={{ position: 'fixed', left: '50%', bottom: 18, transform: 'translateX(-50%)', zIndex: 500, background: '#ECFDF5', color: '#166534', border: '1px solid #BBF7D0', borderRadius: 999, padding: '10px 14px', fontSize: 12, fontWeight: 600, boxShadow: '0 12px 28px rgba(22, 101, 52, .14)', display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Check size={14} />
-          <span>{toast}</span>
-        </div>
-      )}
+      {toast.node}
+    </div>
+  )
+}
+
+function PlainRow({ label, value, action }: { label: string; value: string; action?: React.ReactNode }) {
+  return (
+    <div style={{ display: 'grid', gap: 8, alignContent: 'start', padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)' }}>
+      <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>{label}</div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ color: 'var(--text)', fontWeight: 550, wordBreak: 'break-word', minWidth: 0 }}>{value}</div>
+        {action}
+      </div>
     </div>
   )
 }
