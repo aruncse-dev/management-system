@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Copy, Globe, GraduationCap, Layers3, Lock, Plus, Search, AppWindow } from 'lucide-react'
 import { api, type AppSecretField, type RawVaultAppRow } from '../api'
 import { FormField, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, openExternal } from '../ui'
 import { useVaultLock } from '../vaultLock'
 import { copyToClipboard } from '../clipboard'
 import { useVaultToast } from '../components/VaultToast'
-import { IconButton, SecretInput, SecretRow, secretPayload, type SecretEdit } from '../components/secrets'
+import { IconButton, SecretField, SecretInput, SecretRow, secretPayload, type SecretEdit } from '../components/secrets'
 
 type AppFormState = {
   app_uuid: string
@@ -75,7 +75,9 @@ export default function VaultAppsPage() {
   const [revealed, setRevealed] = useState<Record<string, string>>({})
   const [revealBusy, setRevealBusy] = useState(false)
   const { lockEpoch, withUnlock } = useVaultLock()
-  useEffect(() => { setRevealed({}) }, [lockEpoch])
+  /** Values fetched for copying, kept off screen; forgotten with `revealed`. */
+  const secretCache = useRef<Record<string, string>>({})
+  useEffect(() => { setRevealed({}); secretCache.current = {} }, [lockEpoch])
   const [deleteUuid, setDeleteUuid] = useState('')
   const [deleteConfirm, setDeleteConfirm] = useState(false)
 
@@ -218,6 +220,7 @@ export default function VaultAppsPage() {
   const closeDetail = () => {
     setDetail(null)
     setRevealed({})
+    secretCache.current = {}
     setDeleteConfirm(false)
     setDeleteUuid('')
     setError('')
@@ -229,14 +232,20 @@ export default function VaultAppsPage() {
     toast.show(ok ? `${label} copied` : `Couldn't copy ${label} — the browser blocked the clipboard`, ok ? 'ok' : 'error')
   }
 
-  const fetchSecret = async (row: RawVaultAppRow, field: AppSecretField): Promise<string | undefined> => {
+  /** Fetch one secret from the server (unlocking first if needed); `show` also puts it on screen. */
+  const fetchSecret = async (row: RawVaultAppRow, field: AppSecretField, show = false): Promise<string | undefined> => {
     const key = `${row.app_uuid}:${field}`
-    if (revealed[key] !== undefined) return revealed[key]
+    const known = revealed[key] ?? secretCache.current[key]
+    if (known !== undefined) {
+      if (show) setRevealed(prev => ({ ...prev, [key]: known }))
+      return known
+    }
     setRevealBusy(true)
     try {
       const out = await withUnlock(() => api.revealField('app', row.app_uuid, field))
       if (!out) return undefined
-      setRevealed(prev => ({ ...prev, [key]: out.value }))
+      secretCache.current[key] = out.value
+      if (show) setRevealed(prev => ({ ...prev, [key]: out.value }))
       return out.value
     } catch (e) {
       toast.show(e instanceof Error ? e.message : 'Could not load that value', 'error')
@@ -397,7 +406,7 @@ export default function VaultAppsPage() {
               const current = rows.find(r => r.app_uuid === editingUuid)
               const isSet = mode === 'edit' && Boolean(field === 'username' ? current?.has_username : current?.has_password)
               return (
-                <FormField key={field} label={SECRET_LABELS[field]}>
+                <SecretField key={field} label={SECRET_LABELS[field]}>
                   <SecretInput
                     label={SECRET_LABELS[field]}
                     isSet={isSet}
@@ -405,7 +414,7 @@ export default function VaultAppsPage() {
                     onChange={next => setSecretEdits(prev => ({ ...prev, [field]: next }))}
                     type={field === 'password' ? 'password' : 'text'}
                   />
-                </FormField>
+                </SecretField>
               )
             })}
             <FormField label="Two Factor Enabled">
@@ -454,7 +463,7 @@ export default function VaultAppsPage() {
                     label={SECRET_LABELS[field]}
                     revealed={revealed[`${detail.app_uuid}:${field}`]}
                     busy={revealBusy}
-                    onReveal={() => void fetchSecret(detail, field)}
+                    onReveal={() => void fetchSecret(detail, field, true)}
                     onHide={() => setRevealed(prev => {
                       const next = { ...prev }
                       delete next[`${detail.app_uuid}:${field}`]

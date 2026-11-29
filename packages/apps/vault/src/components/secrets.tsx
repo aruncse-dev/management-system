@@ -55,12 +55,14 @@ export function SecretRow({
 }) {
   const shown = revealed !== undefined
   return (
-    <div className="vault-secret-row" style={{ display: 'grid', gap: 8, alignContent: 'start', padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)' }}>
+    // Full width in the two-column detail grid: the value plus two 44px
+    // buttons do not fit in half a phone screen without wrapping the value.
+    <div className="vault-secret-row" style={{ gridColumn: '1 / -1', display: 'grid', gap: 6, alignContent: 'start', padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)' }}>
       <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>{label}</div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
         <div
           data-testid={`secret-${label}`}
-          style={{ color: 'var(--text)', fontWeight: 550, wordBreak: 'break-all', minWidth: 0, fontVariantNumeric: 'tabular-nums' }}
+          style={{ color: 'var(--text)', fontWeight: 550, wordBreak: shown ? 'break-all' : 'normal', whiteSpace: shown ? 'normal' : 'nowrap', minWidth: 0, fontVariantNumeric: 'tabular-nums' }}
         >
           {shown ? revealed || '—' : masked}
         </div>
@@ -85,6 +87,20 @@ export function SecretRow({
  * it empty keeps the stored value (the server ignores a blank secret). Remove
  * marks it to be cleared on save.
  */
+/**
+ * Field wrapper for a secret. Same look as `FormField`, but a <div>, not a
+ * <label>: a label around the Change/Remove buttons would make every one of
+ * them announce (and activate) as the whole field.
+ */
+export function SecretField({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="ui-kit-field" role="group" aria-label={label}>
+      <span className="form-lbl">{label}</span>
+      {children}
+    </div>
+  )
+}
+
 export type SecretEdit = { mode: 'keep' } | { mode: 'change'; value: string } | { mode: 'clear' }
 
 export function SecretInput({
@@ -109,10 +125,10 @@ export function SecretInput({
         <span style={{ flex: 1, fontSize: 13, color: 'var(--muted)', fontWeight: 600 }} data-testid={`secret-set-${label}`}>
           •••• set
         </span>
-        <button type="button" className="ui-kit-btn ui-kit-btn--soft" onClick={() => onChange({ mode: 'change', value: '' })}>
+        <button type="button" className="ui-kit-btn ui-kit-btn--soft" aria-label={`Change ${label}`} onClick={() => onChange({ mode: 'change', value: '' })}>
           Change
         </button>
-        <button type="button" className="ui-kit-btn ui-kit-btn--soft" onClick={() => onChange({ mode: 'clear' })}>
+        <button type="button" className="ui-kit-btn ui-kit-btn--soft" aria-label={`Remove ${label}`} onClick={() => onChange({ mode: 'clear' })}>
           Remove
         </button>
       </div>
@@ -122,7 +138,7 @@ export function SecretInput({
     return (
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 44 }}>
         <span style={{ flex: 1, fontSize: 13, color: '#B91C1C', fontWeight: 600 }}>Will be removed when you save</span>
-        <button type="button" className="ui-kit-btn ui-kit-btn--soft" onClick={() => onChange({ mode: 'keep' })}>
+        <button type="button" className="ui-kit-btn ui-kit-btn--soft" aria-label={`Keep ${label}`} onClick={() => onChange({ mode: 'keep' })}>
           Undo
         </button>
       </div>
@@ -148,7 +164,7 @@ export function SecretInput({
         onChange={e => onChange({ mode: 'change', value: e.target.value })}
       />
       {isSet && (
-        <button type="button" className="ui-kit-btn ui-kit-btn--soft" onClick={() => onChange({ mode: 'keep' })}>
+        <button type="button" className="ui-kit-btn ui-kit-btn--soft" aria-label={`Keep saved ${label}`} onClick={() => onChange({ mode: 'keep' })}>
           Keep
         </button>
       )}

@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Copy, ExternalLink, Landmark, Plus, Search } from 'lucide-react'
 import { api, BANK_SECRET_FIELDS, type BankSecretField, type RawBankingRow } from '../api'
 import { FormField, HoldingCard, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, openExternal } from '../ui'
 import { useVaultLock } from '../vaultLock'
 import { copyToClipboard } from '../clipboard'
 import { useVaultToast } from '../components/VaultToast'
-import { IconButton, SecretInput, SecretRow, secretPayload, type SecretEdit } from '../components/secrets'
+import { IconButton, SecretField, SecretInput, SecretRow, secretPayload, type SecretEdit } from '../components/secrets'
 
 type BankingFormState = {
   account_holder_name: string
@@ -95,7 +95,9 @@ export function VaultBankingPage() {
   const [revealBusy, setRevealBusy] = useState(false)
   const { lockEpoch, withUnlock } = useVaultLock()
 
-  useEffect(() => { setRevealed({}) }, [lockEpoch])
+  /** Values fetched for copying, kept off screen; forgotten with `revealed`. */
+  const secretCache = useRef<Record<string, string>>({})
+  useEffect(() => { setRevealed({}); secretCache.current = {} }, [lockEpoch])
   const [deleteId, setDeleteId] = useState('')
   const [deleteConfirm, setDeleteConfirm] = useState(false)
 
@@ -243,6 +245,7 @@ export function VaultBankingPage() {
   const closeDetail = () => {
     setDetail(null)
     setRevealed({})
+    secretCache.current = {}
     setDeleteConfirm(false)
     setDeleteId('')
     setError('')
@@ -255,14 +258,20 @@ export function VaultBankingPage() {
   }
 
   /** Fetch one secret from the server, unlocking first if needed. */
-  const fetchSecret = async (row: RawBankingRow, field: BankSecretField): Promise<string | undefined> => {
+  /** Fetch one secret from the server (unlocking first if needed); `show` also puts it on screen. */
+  const fetchSecret = async (row: RawBankingRow, field: BankSecretField, show = false): Promise<string | undefined> => {
     const key = `${row.id}:${field}`
-    if (revealed[key] !== undefined) return revealed[key]
+    const known = revealed[key] ?? secretCache.current[key]
+    if (known !== undefined) {
+      if (show) setRevealed(prev => ({ ...prev, [key]: known }))
+      return known
+    }
     setRevealBusy(true)
     try {
       const out = await withUnlock(() => api.revealField('bank', row.id, field))
       if (!out) return undefined
-      setRevealed(prev => ({ ...prev, [key]: out.value }))
+      secretCache.current[key] = out.value
+      if (show) setRevealed(prev => ({ ...prev, [key]: out.value }))
       return out.value
     } catch (e) {
       toast.show(e instanceof Error ? e.message : 'Could not load that value', 'error')
@@ -423,7 +432,7 @@ export function VaultBankingPage() {
             </FormField>
             <FormField label="IFSC"><input className="form-inp" value={form.ifsc} autoCapitalize="characters" autoComplete="off" onChange={e => setForm(f => ({ ...f, ifsc: e.target.value }))} /></FormField>
             {BANK_SECRET_FIELDS.map(field => (
-              <FormField key={field} label={SECRET_LABELS[field]}>
+              <SecretField key={field} label={SECRET_LABELS[field]}>
                 <SecretInput
                   label={SECRET_LABELS[field]}
                   isSet={mode === 'edit' && hasSecret(rows.find(r => r.id === editingId), field)}
@@ -432,7 +441,7 @@ export function VaultBankingPage() {
                   type={field === 'account_no' || field === 'cif' || field === 'username' ? 'text' : 'password'}
                   inputMode={field === 'account_no' || field === 'mpin' ? 'numeric' : 'text'}
                 />
-              </FormField>
+              </SecretField>
             ))}
           </div>
         </ModalShell>
@@ -478,7 +487,7 @@ export function VaultBankingPage() {
                 masked={field === 'account_no' ? maskedAccountNo(detail) : '••••••••'}
                 revealed={revealed[`${detail.id}:${field}`]}
                 busy={revealBusy}
-                onReveal={() => void fetchSecret(detail, field)}
+                onReveal={() => void fetchSecret(detail, field, true)}
                 onHide={() => setRevealed(prev => {
                   const next = { ...prev }
                   delete next[`${detail.id}:${field}`]
@@ -498,7 +507,7 @@ export function VaultBankingPage() {
 
 function PlainRow({ label, value, action }: { label: string; value: string; action?: React.ReactNode }) {
   return (
-    <div style={{ display: 'grid', gap: 8, alignContent: 'start', padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)' }}>
+    <div style={{ display: 'grid', gap: 8, alignContent: 'start', padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)', ...(action ? { gridColumn: '1 / -1' } : {}) }}>
       <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>{label}</div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <div style={{ color: 'var(--text)', fontWeight: 550, wordBreak: 'break-word', minWidth: 0 }}>{value}</div>
