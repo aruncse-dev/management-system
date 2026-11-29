@@ -7,6 +7,14 @@ export type FtSessionData = {
   authedAt?: number
   /** Active organization for multi-org users; set after Google sign-in / PIN and via org switcher. */
   activeOrgId?: string
+  /**
+   * Vault only: when the user last re-confirmed who they are (ms epoch).
+   * Revealing, copying or exporting secrets needs this to be recent; see the
+   * vault app's `/api/auth/unlock`.
+   */
+  vaultUnlockedAt?: number
+  /** Vault only: one-time nonce the next unlock's Google credential must carry. */
+  vaultUnlockNonce?: string
 }
 
 /** Separate iron-session cookie for `/admin` + `/api/admin/*` (platform console). */

@@ -1,6 +1,6 @@
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { getDb } from './neon'
-import { persons, vaultDocuments } from './schema/vault'
+import { insurance, insuranceMembers, persons, vaultDocuments } from './schema/vault'
 
 /** Alphabetical by name, case-insensitive — this list is also every person picker. */
 export async function getPersons(orgId: string) {
@@ -48,9 +48,63 @@ export async function updatePerson(orgId: string, uuid: string, data: Partial<{ 
   await db.update(persons).set(update).where(and(eq(persons.orgId, orgId), eq(persons.uuid, uuid)))
 }
 
-export async function deletePerson(orgId: string, uuid: string) {
+export type PersonLinkCounts = {
+  documents: number
+  /** Policies this person holds (`insurance.person_uuid`). */
+  policies: number
+  /** Policies that cover this person (`insurance_members`, role insured). */
+  covered: number
+  /** Policies naming this person as nominee (`insurance_members`, role nominee). */
+  nominee: number
+}
+
+/** Everything in the org that still points at a person. All four reads are org-scoped. */
+export async function getPersonLinkCounts(orgId: string, uuid: string): Promise<PersonLinkCounts> {
+  const db = await getDb()
+  const count = sql<number>`count(*)::int`
+  const [[docs], [held], members] = await Promise.all([
+    db
+      .select({ n: count })
+      .from(vaultDocuments)
+      .where(and(eq(vaultDocuments.orgId, orgId), eq(vaultDocuments.personUuid, uuid))),
+    db
+      .select({ n: count })
+      .from(insurance)
+      .where(and(eq(insurance.orgId, orgId), eq(insurance.personUuid, uuid))),
+    db
+      .select({ role: insuranceMembers.role, n: count })
+      .from(insuranceMembers)
+      .where(and(eq(insuranceMembers.orgId, orgId), eq(insuranceMembers.personUuid, uuid)))
+      .groupBy(insuranceMembers.role),
+  ])
+  const byRole = new Map(members.map(m => [m.role, Number(m.n) || 0]))
+  return {
+    documents: Number(docs?.n) || 0,
+    policies: Number(held?.n) || 0,
+    covered: byRole.get('insured') ?? 0,
+    nominee: byRole.get('nominee') ?? 0,
+  }
+}
+
+/**
+ * Delete a person only when nothing points at them any more.
+ *
+ * `vault_documents.person_uuid` is NOT NULL and policies/members have no
+ * foreign key, so deleting a linked person used to leave ID documents and
+ * policies pointing at nobody — invisible in the UI but still in the database.
+ * Nothing is cascaded: the caller gets the counts and the user decides.
+ */
+export async function deletePerson(
+  orgId: string,
+  uuid: string,
+): Promise<{ deleted: true } | { deleted: false; links: PersonLinkCounts }> {
+  const links = await getPersonLinkCounts(orgId, uuid)
+  if (links.documents || links.policies || links.covered || links.nominee) {
+    return { deleted: false, links }
+  }
   const db = await getDb()
   await db.delete(persons).where(and(eq(persons.orgId, orgId), eq(persons.uuid, uuid)))
+  return { deleted: true }
 }
 
 export async function getDocuments(orgId: string, personUuid?: string) {
@@ -96,9 +150,10 @@ export async function addDocument(
   })
 }
 
-export async function updateDocument(orgId: string, docUuid: string, data: Partial<{ docType: string; docNumber?: string; driveUrl?: string; expiry?: string | null; notes?: string }>) {
+export async function updateDocument(orgId: string, docUuid: string, data: Partial<{ personUuid: string; docType: string; docNumber?: string; driveUrl?: string; expiry?: string | null; notes?: string }>) {
   const db = await getDb()
   const update: any = {}
+  if (data.personUuid !== undefined) update.personUuid = data.personUuid
   if (data.docType !== undefined) update.docType = data.docType
   if (data.docNumber !== undefined) update.docNumber = data.docNumber
   if (data.driveUrl !== undefined) update.driveUrl = data.driveUrl
