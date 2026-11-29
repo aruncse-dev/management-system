@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { AlertTriangle, CalendarClock } from 'lucide-react'
+import { AlertTriangle, CalendarClock, FileText } from 'lucide-react'
 import { SectionBlock, SectionChip } from '../ui'
-import { ALERT_DAYS, type DueItem, type Reminders } from '../lib/reminders'
+import { ALERT_DAYS, expiryLabel, type DueItem, type Reminders } from '../lib/reminders'
 
 type Fmt = (n: number) => string
 
@@ -18,7 +18,8 @@ function when(daysLeft: number): string {
 
 /**
  * "Coming up": renewals and premiums due in the next week, one line each, and
- * a one-line warning when the account they are paid from cannot cover them.
+ * a one-line warning when the account they are paid from cannot cover them,
+ * then vault ID documents expiring within 60 days (dates only, no money).
  * Renders nothing when there is nothing to say.
  */
 export function RemindersCard({
@@ -32,9 +33,10 @@ export function RemindersCard({
   onPick?: (item: DueItem) => void
 }) {
   const [expanded, setExpanded] = useState(false)
-  if (!reminders.items.length && !reminders.lowBalance.length) return null
+  const documents = reminders.documents ?? []
+  if (!reminders.items.length && !reminders.lowBalance.length && !documents.length) return null
 
-  const overdue = reminders.items.filter(i => i.daysLeft < 0).length
+  const overdue = reminders.items.filter(i => i.daysLeft < 0).length + documents.filter(d => d.daysLeft < 0).length
   const total = reminders.items.reduce((t, i) => t + i.amount, 0)
   const rows = expanded ? reminders.items : reminders.items.slice(0, COLLAPSED_ROWS)
 
@@ -78,6 +80,18 @@ export function RemindersCard({
             </div>
           )
         })}
+        {/* ID documents: a date to act on, never money — no amount, not tappable. */}
+        {documents.map(d => (
+          <div
+            key={d.key}
+            className={`reminder-line reminder-line--doc${d.daysLeft < 0 ? ' is-late' : d.daysLeft <= 14 ? ' is-soon' : ''}`}
+            data-reminder={d.key}
+          >
+            <FileText size={14} aria-hidden />
+            <span className="reminder-name">{d.name}</span>
+            <span className="reminder-when">{expiryLabel(d.daysLeft)}</span>
+          </div>
+        ))}
         {reminders.items.length > COLLAPSED_ROWS && (
           <button type="button" className="reminder-more" onClick={() => setExpanded(e => !e)} aria-expanded={expanded}>
             {expanded ? 'Show less' : `Show ${reminders.items.length - COLLAPSED_ROWS} more`}

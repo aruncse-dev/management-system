@@ -46,6 +46,7 @@ import {
   getCommittedMonthlyOutflow,
   getLendingOutstanding,
   getLoanOutstanding,
+  getExpiringDocuments,
   type CycleRange,
 } from '@fintracker-vault/db'
 import { buildCycleRanges, closeAllWithin, planPayoff, DEFAULT_USD_TO_INR, BILLING_CYCLES, parseBillingCycle, moneyAmount, reqText, strictIsoDate, isUuid } from '@fintracker-vault/utils'
@@ -1713,6 +1714,23 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
           getLendingOutstanding(db, orgId),
         ])
 
+        // Vault ID documents (passport, licence…) expiring within 60 days or
+        // already expired, as non-money "Coming up" rows. Only for an org that
+        // has the vault app; type, person and date only — never the number.
+        // A failure here must not take the dashboard down with it.
+        let documentsExpiring: Awaited<ReturnType<typeof getExpiringDocuments>> = []
+        try {
+          const [orgApps] = orgId
+            ? await db.select({ apps: organizations.enabledApps }).from(organizations).where(eq(organizations.id, orgId)).limit(1)
+            : []
+          const apps = Array.isArray(orgApps?.apps) ? (orgApps.apps as unknown[]) : []
+          if (apps.includes('vault')) {
+            documentsExpiring = await getExpiringDocuments(db, orgId, { withinDays: 60 })
+          }
+        } catch (e) {
+          console.warn('[dashboard] document expiry read failed', e)
+        }
+
         const thisCycle = trend[trend.length - 1] ?? { income: 0, expense: 0, savings: 0, net: 0, key: currentRange.key }
         const spentThisCycle = thisCycle.expense + thisCycle.savings
         const totalBudget = budgetRows.reduce((sum, b) => sum + b.amount, 0)
@@ -1820,6 +1838,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
             payoff,
             twelveMonth,
             suggestions,
+            documentsExpiring,
           },
           traceId,
         )

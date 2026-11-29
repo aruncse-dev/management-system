@@ -694,6 +694,11 @@ export type DashboardSummary = {
   payoff: (LoanOutstanding & { order: number; closesInMonths: number })[]
   twelveMonth: { requiredMonthly: number; availableMonthly: number; shortfall: number; feasible: boolean }
   suggestions: Suggestion[]
+  /**
+   * Vault ID documents expired or expiring within 60 days (type, person and
+   * date only). Absent from older snapshots and for orgs without the vault.
+   */
+  documentsExpiring?: { docUuid: string; docType: string; personName: string; expiry: string; daysLeft: number }[]
 }
 
 export const api = {

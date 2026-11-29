@@ -1,11 +1,13 @@
 import type { AppProps } from 'next/app'
 import Head from 'next/head'
 import { useRouter } from 'next/router'
+import { useState } from 'react'
 import {
   Download,
   FileText,
   Grid2X2,
   Landmark,
+  Search,
   Shield,
   Users,
 } from 'lucide-react'
@@ -13,6 +15,7 @@ import { AppAuthGate, PwaServiceWorker, formatBuildLabel, SimpleAppNav, type Sim
 import { StoreProvider } from '../store'
 import { VaultLockProvider } from '../vaultLock'
 import { getClientAuthEnv } from '../clientAuthEnv'
+import { VaultSearch } from '../components/VaultSearch'
 import '@fintracker-vault/ui/styles/ui-kit'
 // Google Sans (Gboard / Google apps), self-hosted as a variable font (weight +
 // optical-size axes; globals.css pins the text optical size). Only the Latin
@@ -63,6 +66,7 @@ export default function App({ Component, pageProps }: AppProps) {
   const googleClientId = gid
 
   const pageTitle = VAULT_PAGE_TITLES[router.pathname] || 'Vault'
+  const [searchOpen, setSearchOpen] = useState(false)
 
   return (
     <>
@@ -88,8 +92,14 @@ export default function App({ Component, pageProps }: AppProps) {
               sections={VAULT_NAV_SECTIONS}
               onLogout={onLogout}
               buildLabel={BUILD_LABEL}
+              actions={
+                <button type="button" className="nav-hamburger" onClick={() => setSearchOpen(true)} aria-label="Search the vault" title="Search the vault">
+                  <Search size={16} />
+                </button>
+              }
             />
             <Component {...pageProps} />
+            {searchOpen && <VaultSearch onClose={() => setSearchOpen(false)} />}
           </div>
           </VaultLockProvider>
         </StoreProvider>

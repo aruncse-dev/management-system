@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   Copy, Search, ShieldPlus, Plus, HeartPulse, Shield, Sparkles,
-  Car, ExternalLink, Home, Plane, ReceiptText, Wallet,
+  Car, ExternalLink, Home, Plane, ReceiptText, Wallet, AppWindow,
 } from 'lucide-react'
 import { api, type PersonRow, type RawInsuranceRow, type RawInsurancePremiumRow } from '../api'
 import {
@@ -17,6 +17,8 @@ import {
   policyTypeFields, policyTypeLabel as sharedPolicyTypeLabel,
 } from '@fintracker-vault/utils'
 import { INR } from '../utils'
+import { IconButton } from '../components/secrets'
+import { DetailActions, DetailFooter, LinkRow, LinkSection, useOpenParam, useOpenVaultItem } from '../components/vaultLinks'
 
 const KPI_ICON = 16
 
@@ -31,8 +33,15 @@ const STATUS_LABELS: Record<string, string> = {
   matured: 'Matured',
 }
 
+/** Picker value for "Not in list — type a name". */
+const OTHER_PERSON = '__other__'
+
 type InsuranceFormState = {
   id: string
+  /** '' (nobody), a person's uuid, or OTHER_PERSON with `policy_owner` typed. */
+  holder_pick: string
+  /** A nominee who isn't in Persons, named in `nominee_name`. */
+  nominee_other: boolean
   policy_type: string
   plan_name: string
   insurer: string
@@ -61,6 +70,8 @@ type InsuranceFormState = {
 
 const EMPTY_FORM: InsuranceFormState = {
   id: '',
+  holder_pick: '',
+  nominee_other: false,
   policy_type: 'life',
   plan_name: '',
   insurer: '',
@@ -90,6 +101,9 @@ const EMPTY_FORM: InsuranceFormState = {
 function toForm(row: RawInsuranceRow): InsuranceFormState {
   return {
     id: row.id || '',
+    // A linked person wins; a free-text owner alone means "not in the list".
+    holder_pick: row.person_uuid ? row.person_uuid : (row.policy_owner || '').trim() ? OTHER_PERSON : '',
+    nominee_other: Boolean((row.nominee_name || '').trim()),
     policy_type: row.policy_type || 'life',
     plan_name: row.plan_name || '',
     insurer: row.insurer || '',
@@ -177,6 +191,28 @@ function policyTypeIcon(value: string) {
  * A negative `days_until_due` is the whole point of the feature — a premium you
  * did not pay is overdue, not quietly renewed — so it gets the loudest tone.
  */
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** "12 Dec", with the year only when it isn't this year: "12 Dec 2027". */
+function shortDay(iso: string): string {
+  const m = (iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return fmtDate(iso)
+  const label = `${parseInt(m[3], 10)} ${SHORT_MONTHS[parseInt(m[2], 10) - 1] ?? ''}`
+  return m[1] === indiaToday().slice(0, 4) ? label : `${label} ${m[1]}`
+}
+
+/** "₹24,500", or '' when the policy has no premium figure. */
+function premiumText(row: RawInsuranceRow): string {
+  const n = Number(row.premium_amount)
+  return String(row.premium_amount ?? '').trim() !== '' && Number.isFinite(n) && n > 0 ? INR(n) : ''
+}
+
+/**
+ * The card's headline: what is due, when, and how much — "Due 12 Dec · ₹24,500".
+ *
+ * A negative `days_until_due` is the whole point of the feature — a premium you
+ * did not pay is overdue, not quietly renewed — so it gets the loudest tone.
+ */
 function dueBadge(row: RawInsuranceRow): { text: string; tone: string } | null {
   // Lapsed, paid-up and matured policies have nothing to pay: no due date and
   // no overdue chip (the status chip says what they are).
@@ -189,19 +225,36 @@ function dueBadge(row: RawInsuranceRow): { text: string; tone: string } | null {
     if (!row.issue_date) return { text: 'Set an issue date to track dues', tone: 'muted' }
     return null
   }
-  // Every badge names the date. The urgent ones used to read "Due in 6d" alone,
-  // which told you to act but not when — and on a policy with no premiums
-  // recorded yet that left the card with no date on it at all.
-  if (d < 0) return { text: `Overdue ${fmtDate(row.next_due)} · ${Math.abs(d)}d`, tone: 'red' }
-  if (d === 0) return { text: `Due today · ${fmtDate(row.next_due)}`, tone: 'red' }
-  if (d <= 7) return { text: `Due ${fmtDate(row.next_due)} · ${d}d`, tone: 'red' }
-  if (d <= 30) return { text: `Due ${fmtDate(row.next_due)}`, tone: 'amber' }
+  const amt = premiumText(row)
+  const withAmt = (t: string) => (amt ? `${t} · ${amt}` : t)
+  const when = shortDay(row.next_due)
+  if (d < 0) return { text: withAmt(`Overdue · was due ${when}`), tone: 'red' }
+  if (d === 0) return { text: withAmt('Due today'), tone: 'red' }
+  if (d <= 7) return { text: `${withAmt(`Due ${when}`)} · in ${d}d`, tone: 'red' }
+  if (d <= 30) return { text: withAmt(`Due ${when}`), tone: 'amber' }
   // A renewing policy's next date is when it rolls over, not just the next
   // instalment — worth naming, because that is when the premium can change.
   if (row.renews && row.maturity_date && row.next_due > row.maturity_date) {
-    return { text: `Renews ${fmtDate(row.next_due)}`, tone: 'muted' }
+    return { text: withAmt(`Renews ${when}`), tone: 'muted' }
   }
-  return { text: `Next ${fmtDate(row.next_due)}`, tone: 'muted' }
+  return { text: withAmt(`Next due ${when}`), tone: 'muted' }
+}
+
+/**
+ * Overdue first, then the soonest due; active policies with no due date after
+ * those; lapsed, paid-up and matured last. Editing a policy no longer moves it.
+ */
+function byNextDue(a: RawInsuranceRow, b: RawInsuranceRow): number {
+  const rank = (r: RawInsuranceRow) =>
+    (r.status || 'active') !== 'active' ? 2 : r.days_until_due === null || r.days_until_due === undefined ? 1 : 0
+  const ra = rank(a)
+  const rb = rank(b)
+  if (ra !== rb) return ra - rb
+  if (ra === 0) {
+    const diff = (a.days_until_due as number) - (b.days_until_due as number)
+    if (diff) return diff
+  }
+  return (a.plan_name || '').localeCompare(b.plan_name || '')
 }
 
 function sumLabel(policyType: string): string {
@@ -251,7 +304,6 @@ function PolicyCard({
 }) {
   const badge = dueBadge(row)
   const cadence = row.premium_mode_label || row.premium_mode
-  const endLabel = row.renews ? 'Renews on' : 'Matures'
   const status = String(row.status || 'active')
 
   return (
@@ -276,30 +328,10 @@ function PolicyCard({
       leftValue={INRInput(String(row.premium_amount ?? ''))}
       centerLabel={sumLabel(row.policy_type)}
       centerValue={INRInput(String(row.sum_assured ?? ''))}
-      rightLabel="Paid"
-      rightValue={row.premiums_progress || String(row.paid_count ?? 0)}
-      secondaryGrid={{
-        leftLabel: 'Covers',
-        leftValue: covers || '—',
-        /* Falls back to the start date so the slot always holds a real date.
-           Until premiums are linked, `last_paid_on` is null on every policy,
-           and an em-dash in the middle of the row told you nothing. */
-        centerLabel: row.last_paid_on ? 'Last paid' : 'Started',
-        centerValue: row.last_paid_on
-          ? fmtDate(row.last_paid_on)
-          : row.issue_date
-            ? fmtDate(row.issue_date)
-            : '—',
-        rightLabel: row.premiums_remaining === null ? endLabel : 'Remaining',
-        rightValue:
-          row.premiums_remaining === null
-            ? row.maturity_date
-              ? fmtDate(row.maturity_date)
-              : '—'
-            : row.renews
-              ? `${row.premiums_remaining} this yr`
-              : String(row.premiums_remaining),
-      }}
+      /* Paid / remaining / last paid live in the detail sheet now: the card
+         answers what it is, who it covers, and what is due when. */
+      rightLabel="Covers"
+      rightValue={covers || '—'}
       /* The due state gets its own line rather than a corner it has to share.
          It is the one thing on the card that can need action, so it reads as a
          sentence instead of competing with the icon for space. */
@@ -325,8 +357,8 @@ export default function VaultInsurancePage() {
   const [tab, setTab] = useState<InsuranceTab>('policies')
   const [statusFilter, setStatusFilter] = useState('Active')
   const [premiums, setPremiums] = useState<RawInsurancePremiumRow[]>([])
-  const [premiumMode, setPremiumMode] = useState<'add' | null>(null)
-  const [premiumForm, setPremiumForm] = useState({ policy_id: '', date: '', amount: '', note: '' })
+  const [premiumMode, setPremiumMode] = useState<'add' | 'edit' | null>(null)
+  const [premiumForm, setPremiumForm] = useState({ id: '', policy_id: '', date: '', amount: '', note: '' })
   const [rows, setRows] = useState<RawInsuranceRow[]>([])
   const [persons, setPersons] = useState<PersonRow[]>([])
   const [apps, setApps] = useState<Array<{ app_uuid: string; app_name: string; app_link?: string; logo?: string }>>([])
@@ -343,6 +375,7 @@ export default function VaultInsurancePage() {
   const [removeTarget, setRemoveTarget] = useState<RawInsurancePremiumRow | null>(null)
   const [deleteId, setDeleteId] = useState('')
   const [deleteConfirm, setDeleteConfirm] = useState(false)
+  const openItem = useOpenVaultItem()
 
   const load = async () => {
     setLoading(true)
@@ -355,6 +388,8 @@ export default function VaultInsurancePage() {
         api.getInsurancePremiums(),
       ])
       setRows(insuranceRows)
+      // An open detail sheet shows the fresh row (paid count, next due) after a save.
+      setDetail(d => (d ? insuranceRows.find(r => r.id === d.id) ?? null : d))
       setPremiums(premiumRows)
       setPersons(personRows)
       setApps(appRows.map(app => ({ app_uuid: app.app_uuid, app_name: app.app_name, app_link: app.app_link, logo: app.logo })))
@@ -366,6 +401,18 @@ export default function VaultInsurancePage() {
   }
 
   useEffect(() => { void load() }, [])
+
+  useOpenParam(!loading, id => {
+    const row = rows.find(r => r.id === id)
+    if (!row) return false
+    // Show it even if the status chip would hide it.
+    if (statusFilter !== 'All' && (row.status || 'active') !== (STATUSES.find(st => STATUS_LABELS[st] === statusFilter) ?? 'active')) {
+      setStatusFilter('All')
+    }
+    setTab('policies')
+    setDetail(row)
+    return true
+  })
 
   const personName = useMemo(() => {
     const m = new Map<string, string>()
@@ -395,9 +442,10 @@ export default function VaultInsurancePage() {
   )
 
   const statusRows = useMemo(() => {
-    if (statusFilter === 'All') return rows
+    const sorted = [...rows].sort(byNextDue)
+    if (statusFilter === 'All') return sorted
     const want = STATUSES.find(st => STATUS_LABELS[st] === statusFilter)
-    return want ? rows.filter(r => (r.status || 'active') === want) : rows
+    return want ? sorted.filter(r => (r.status || 'active') === want) : sorted
   }, [rows, statusFilter])
 
   const kpis = useMemo(() => {
@@ -413,20 +461,21 @@ export default function VaultInsurancePage() {
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return statusRows
+    // Names, never internal ids.
     return statusRows.filter(row => [
       policyTypeLabel(row.policy_type),
       row.plan_name,
       row.insurer,
-      row.app_uuid,
+      apps.find(a => a.app_uuid === row.app_uuid)?.app_name || '',
       row.policy_number,
       row.policy_owner,
       row.nominee_name,
       row.notes,
-      row.person_uuid,
       personName.get(row.person_uuid || '') || '',
       ...(row.member_uuids || []).map(u => personName.get(u) || ''),
+      ...(row.nominee_uuids || []).map(u => personName.get(u) || ''),
     ].join(' ').toLowerCase().includes(q))
-  }, [statusRows, search, personName])
+  }, [statusRows, search, personName, apps])
 
   const policyName = useMemo(() => {
     const m = new Map<string, string>()
@@ -478,9 +527,14 @@ export default function VaultInsurancePage() {
     // premium contributes 0 rather than being guessed, and a missing issue date
     // shows "set an issue date" rather than a wrong due date.
     if (!form.plan_name.trim()) {
-      setError('Plan name is required')
+      setError('Give the policy its plan name, e.g. "LIC Jeevan Anand"')
       return
     }
+    if (form.holder_pick === OTHER_PERSON && !form.policy_owner.trim()) {
+      setError("Type the policy holder's name, or pick someone from the list")
+      return
+    }
+    const holder = holderFields()
     setSaving(true)
     setError('')
     try {
@@ -491,7 +545,7 @@ export default function VaultInsurancePage() {
         insurer: form.insurer.trim(),
         app_uuid: form.app_uuid.trim(),
         policy_number: form.policy_number.trim(),
-        policy_owner: form.policy_owner.trim(),
+        policy_owner: holder.policy_owner,
         // Blank stays blank (saved as no figure), never ₹0.
         premium_amount: form.premium_amount.trim() === '' ? '' : Number(form.premium_amount),
         premium_mode: form.premium_mode.trim(),
@@ -500,9 +554,10 @@ export default function VaultInsurancePage() {
         maturity_date: form.maturity_date.trim(),
         sum_assured: form.sum_assured.trim() === '' ? '' : Number(form.sum_assured),
         cash_value: form.cash_value.trim() === '' ? '' : Number(form.cash_value),
-        nominee_name: form.nominee_name.trim(),
+        // Ticking off "not in the list" clears the typed name; a hidden field is kept.
+        nominee_name: typeFields.nominees && !form.nominee_other ? '' : form.nominee_name.trim(),
         notes: form.notes.trim(),
-        person_uuid: form.person_uuid.trim(),
+        person_uuid: holder.person_uuid,
         status: form.status,
         paid_premiums_opening: form.paid_premiums_opening ? Number(form.paid_premiums_opening) : 0,
         premium_payment_term_years: form.premium_payment_term_years
@@ -556,9 +611,25 @@ export default function VaultInsurancePage() {
    */
   const typeFields = policyTypeFields(form.policy_type)
 
+  /**
+   * One "Policy holder" picker over the two stored fields: a person links
+   * `person_uuid`; "Not in list" stores the typed `policy_owner` with no link.
+   * An unchanged pick keeps the stored owner text exactly as it was.
+   */
+  const holderFields = (): { person_uuid: string; policy_owner: string } => {
+    const original = rows.find(r => r.id === editingId)
+    if (form.holder_pick === OTHER_PERSON) return { person_uuid: '', policy_owner: form.policy_owner.trim() }
+    if (!form.holder_pick) return { person_uuid: '', policy_owner: '' }
+    if (mode === 'edit' && original && original.person_uuid === form.holder_pick) {
+      return { person_uuid: form.holder_pick, policy_owner: (original.policy_owner || '').trim() }
+    }
+    return { person_uuid: form.holder_pick, policy_owner: personName.get(form.holder_pick) || '' }
+  }
+
   const startAddPremium = (policyId = '') => {
     const policy = rows.find(r => r.id === policyId)
     setPremiumForm({
+      id: '',
       policy_id: policyId,
       // India's date: `toISOString()` is UTC and said yesterday until 05:30 IST.
       date: indiaToday(),
@@ -570,23 +641,55 @@ export default function VaultInsurancePage() {
     setPremiumMode('add')
   }
 
+  /** Edit a premium recorded here. Mirrored (FinTracker) rows are edited on their transaction. */
+  const startEditPremium = (row: RawInsurancePremiumRow) => {
+    if (row.mirrored) return
+    setPremiumForm({
+      id: row.id,
+      policy_id: row.policy_id,
+      date: (row.date || '').slice(0, 10),
+      amount: row.amount ? String(row.amount) : '',
+      note: row.note || '',
+    })
+    setError('')
+    setPremiumMode('edit')
+  }
+
   const savePremium = async () => {
     if (!premiumForm.policy_id) {
-      setError('Choose a policy')
+      setError('Choose the policy this premium is for')
+      return
+    }
+    const amount = Number(premiumForm.amount)
+    if (!premiumForm.amount.trim() || !Number.isFinite(amount) || amount <= 0) {
+      setError('Enter the amount paid, e.g. 24500')
+      return
+    }
+    if (!premiumForm.date) {
+      setError('Pick the date it was paid')
       return
     }
     setSaving(true)
     setError('')
     try {
-      await api.addInsurancePremium({
-        policy_id: premiumForm.policy_id,
-        date: premiumForm.date,
-        amount: Number(premiumForm.amount),
-        note: premiumForm.note.trim(),
-      })
+      if (premiumMode === 'edit' && premiumForm.id) {
+        await api.updateInsurancePremium({
+          id: premiumForm.id,
+          date: premiumForm.date,
+          amount,
+          note: premiumForm.note.trim(),
+        })
+      } else {
+        await api.addInsurancePremium({
+          policy_id: premiumForm.policy_id,
+          date: premiumForm.date,
+          amount,
+          note: premiumForm.note.trim(),
+        })
+      }
       await load()
       setPremiumMode(null)
-      toast.show('Premium recorded')
+      toast.show(premiumMode === 'edit' ? 'Premium updated' : 'Premium recorded')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not record premium')
     } finally {
@@ -601,6 +704,7 @@ export default function VaultInsurancePage() {
       await api.deleteInsurancePremium(row.id)
       await load()
       setRemoveTarget(null)
+      if (premiumMode === 'edit' && premiumForm.id === row.id) setPremiumMode(null)
       toast.show(row.mirrored ? 'Unlinked from FinTracker' : 'Premium removed')
     } catch (e) {
       setRemoveTarget(null)
@@ -732,7 +836,7 @@ export default function VaultInsurancePage() {
           ) : (
             <div className="ui-stack">
               {filteredRows.length === 0 ? (
-                <div style={{ gridColumn: '1 / -1', padding: '18px 14px', color: 'var(--muted)', fontSize: 13, fontWeight: 550, textAlign: 'center' }}>
+                <div className="vault-empty">
                   {rows.length === 0
                     ? 'No insurance policies yet. Add one with the plus button.'
                     : 'No policies match this filter.'}
@@ -867,7 +971,7 @@ export default function VaultInsurancePage() {
             />
           }
         >
-          <form onSubmit={(e: FormEvent) => { e.preventDefault(); void save() }} style={{ display: 'grid', gap: 12 }}>
+          <form noValidate onSubmit={(e: FormEvent) => { e.preventDefault(); void save() }} style={{ display: 'grid', gap: 12 }}>
             <FormField label="Plan Name">
               <input className="form-inp" value={form.plan_name} onChange={e => setForm(f => ({ ...f, plan_name: e.target.value }))} />
             </FormField>
@@ -892,28 +996,41 @@ export default function VaultInsurancePage() {
             <FormField label="Insurer">
               <input className="form-inp" value={form.insurer} onChange={e => setForm(f => ({ ...f, insurer: e.target.value }))} />
             </FormField>
-            <FormField label="App Entry">
+            <FormField label="Login app">
               <select className="form-inp" value={form.app_uuid} onChange={e => setForm(f => ({ ...f, app_uuid: e.target.value }))}>
-                <option value="">Select App</option>
+                <option value="">None</option>
                 {apps.map(app => (
                   <option key={app.app_uuid} value={app.app_uuid}>{app.app_name}</option>
                 ))}
               </select>
             </FormField>
             <FormField label="Policy Number">
-              <input className="form-inp" value={form.policy_number} onChange={e => setForm(f => ({ ...f, policy_number: e.target.value }))} />
+              <input className="form-inp" autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} value={form.policy_number} onChange={e => setForm(f => ({ ...f, policy_number: e.target.value }))} />
             </FormField>
-            <FormField label="Policy Owner">
-              <input className="form-inp" value={form.policy_owner} onChange={e => setForm(f => ({ ...f, policy_owner: e.target.value }))} />
-            </FormField>
-            <FormField label="Person (registry)">
-              <select className="form-inp" value={form.person_uuid} onChange={e => setForm(f => ({ ...f, person_uuid: e.target.value }))}>
-                <option value="">None</option>
+            <FormField label="Policy holder">
+              <select
+                className="form-inp"
+                value={form.holder_pick}
+                onChange={e => {
+                  const v = e.target.value
+                  setForm(f => ({ ...f, holder_pick: v, policy_owner: v === OTHER_PERSON ? f.policy_owner : f.policy_owner }))
+                }}
+              >
+                <option value="">Choose…</option>
                 {persons.map(pr => (
                   <option key={pr.person_uuid} value={pr.person_uuid}>{pr.name}</option>
                 ))}
+                {form.holder_pick && form.holder_pick !== OTHER_PERSON && !personName.has(form.holder_pick) ? (
+                  <option value={form.holder_pick}>{form.policy_owner || 'Removed person'}</option>
+                ) : null}
+                <option value={OTHER_PERSON}>Not in list — type a name</option>
               </select>
             </FormField>
+            {form.holder_pick === OTHER_PERSON && (
+              <FormField label="Policy holder's name">
+                <input className="form-inp" autoComplete="off" autoCapitalize="words" value={form.policy_owner} onChange={e => setForm(f => ({ ...f, policy_owner: e.target.value }))} />
+              </FormField>
+            )}
             <FormField label="Status">
               <select className="form-inp" value={form.status} onChange={e => setForm(f => ({ ...f, status: e.target.value }))}>
                 {STATUSES.map(st => (
@@ -988,6 +1105,26 @@ export default function VaultInsurancePage() {
                     </label>
                   ))
                 )}
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    data-testid="nominee-other"
+                    checked={form.nominee_other}
+                    onChange={e => setForm(f => ({ ...f, nominee_other: e.target.checked }))}
+                  />
+                  <span>Not in list — type a name</span>
+                </label>
+                {form.nominee_other && (
+                  <input
+                    className="form-inp"
+                    aria-label="Nominee's name"
+                    placeholder="Nominee's name"
+                    autoComplete="off"
+                    autoCapitalize="words"
+                    value={form.nominee_name}
+                    onChange={e => setForm(f => ({ ...f, nominee_name: e.target.value }))}
+                  />
+                )}
               </div>
               <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>
                 Who gets paid out — a different list from who is covered. Optional: a policy
@@ -1019,7 +1156,7 @@ export default function VaultInsurancePage() {
               </div>
             </FormField>
             <FormField label="Payment Method">
-              <input className="form-inp" value={form.payment_method} onChange={e => setForm(f => ({ ...f, payment_method: e.target.value }))} />
+              <input className="form-inp" autoComplete="off" value={form.payment_method} onChange={e => setForm(f => ({ ...f, payment_method: e.target.value }))} />
             </FormField>
             <FormField label="Issue Date">
               <input className="form-inp" type="date" value={form.issue_date} onChange={e => setForm(f => ({ ...f, issue_date: e.target.value }))} />
@@ -1047,14 +1184,13 @@ export default function VaultInsurancePage() {
                 </div>
               </FormField>
             )}
-            {typeFields.nominees && (
-              <FormField label="Nominee Name (if not in Persons)">
-                <input className="form-inp" value={form.nominee_name} onChange={e => setForm(f => ({ ...f, nominee_name: e.target.value }))} />
-              </FormField>
-            )}
             <FormField label="E-card / policy pack link">
               <input
                 className="form-inp"
+                type="url"
+                inputMode="url"
+                autoComplete="off"
+                autoCapitalize="none"
                 placeholder="https://…"
                 value={form.ecard_url}
                 onChange={e => setForm(f => ({ ...f, ecard_url: e.target.value }))}
@@ -1067,26 +1203,169 @@ export default function VaultInsurancePage() {
         </ModalShell>
       )}
 
+      {detail && (() => {
+        const app = apps.find(item => item.app_uuid === detail.app_uuid)
+        const history = premiums.filter(r => r.policy_id === detail.id).sort((x, y) => (x.date < y.date ? 1 : -1))
+        const closeDetail = () => { setDetail(null); setError(''); setDeleteConfirm(false) }
+        return (
+        <ModalShell
+          title={detail.plan_name || detail.policy_owner || 'Insurance Policy'}
+          onClose={closeDetail}
+          error={error}
+          footer={
+            <DetailFooter
+              onClose={closeDetail}
+              onEdit={() => {
+                setDetail(null)
+                startEdit(detail)
+              }}
+              deleteButton={<button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void requestDelete(detail.id)} disabled={saving}>{saving ? 'Deleting…' : deleteConfirm && deleteId === detail.id ? 'Confirm delete?' : 'Delete'}</button>}
+            />
+          }
+        >
+          <div style={{ display: 'grid', gap: 12 }}>
+            {/* Record a premium for this policy, open its app, view the e-card. */}
+            <DetailActions>
+              {(detail.status || 'active') === 'active' && (
+                <button type="button" className="ui-kit-btn ui-kit-btn--solid" onClick={() => startAddPremium(detail.id)}>
+                  <Plus size={14} />
+                  <span>Record premium</span>
+                </button>
+              )}
+              {app?.app_link ? (
+                <button type="button" className="ui-kit-btn ui-kit-btn--soft" onClick={() => openInNewTab(app.app_link || '')}>
+                  <ExternalLink size={14} />
+                  <span>Open {app.app_name}</span>
+                </button>
+              ) : null}
+              {detail.ecard_url ? (
+                <button type="button" className="ui-kit-btn ui-kit-btn--soft" onClick={() => openInNewTab(detail.ecard_url)}>
+                  <ExternalLink size={14} />
+                  <span>View e-card</span>
+                </button>
+              ) : null}
+            </DetailActions>
+            {(() => {
+              const badge = dueBadge(detail)
+              return badge ? <div><span className={`policy-chip policy-chip--${badge.tone}`}>{badge.text}</span></div> : null
+            })()}
+            {/* Identity heads the sheet: the plan you are looking at, and the
+                number you quote to the insurer. The number is the one field
+                anyone needs to copy, so the button lives with it. */}
+            <div style={{ display: 'grid', gap: 8, padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)' }}>
+              <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>Plan Name</div>
+              <div style={{ color: 'var(--text)', fontWeight: 550, wordBreak: 'break-word', minWidth: 0 }}>
+                {detail.plan_name || 'Untitled Policy'}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em', marginTop: 4 }}>Policy Number</div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ color: 'var(--text)', fontWeight: 650, fontVariantNumeric: 'tabular-nums', letterSpacing: '.02em', wordBreak: 'break-word', minWidth: 0 }}>
+                  {detail.policy_number || '—'}
+                </div>
+                {detail.policy_number && (
+                  <IconButton
+                    label="Copy policy number"
+                    onClick={() => void copyToClipboard(detail.policy_number).then(ok =>
+                      toast.show(ok ? 'Policy number copied' : "Couldn't copy — the browser blocked the clipboard", ok ? 'ok' : 'error'),
+                    )}
+                  >
+                    <Copy size={15} />
+                  </IconButton>
+                )}
+              </div>
+            </div>
+            {app && (
+              <LinkSection title="Login" count={1}>
+                <LinkRow
+                  testId="policy-login-app"
+                  icon={app.logo ? <img src={app.logo} alt="" /> : <AppWindow size={18} />}
+                  title={`Login: ${app.app_name || 'App'}`}
+                  sub="Username and password are saved with the app"
+                  onClick={() => openItem('app', app.app_uuid)}
+                />
+              </LinkSection>
+            )}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
+              {detailRows.map(([label, value]) => {
+                return (
+                  <div key={label} style={{ display: 'grid', gap: 8, alignContent: 'start', padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>{label}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div style={{ color: 'var(--text)', fontWeight: 550, wordBreak: 'break-word', minWidth: 0 }}>{value}</div>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+            {/* This policy's own premiums. Ones recorded here can be edited;
+                FinTracker ones belong to their transaction. */}
+            <div className="vault-links" style={{ display: 'grid', gap: 6 }} data-testid="policy-premiums">
+              <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em', padding: '0 2px' }}>
+                Premiums paid <span style={{ fontWeight: 550 }}>· {history.length}</span>
+              </div>
+              {history.length === 0 ? (
+                <div className="vault-empty" style={{ padding: 10 }}>None recorded yet.</div>
+              ) : (
+                <div style={{ display: 'grid', border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)', overflow: 'hidden' }}>
+                  {history.map(r => {
+                    const body = (
+                      <>
+                        <span className="vault-link-row-body">
+                          <span className="vault-link-row-title">{INR(r.amount || 0)} · {fmtDate(r.date)}</span>
+                          <span className="vault-link-row-sub">{r.mirrored ? 'From FinTracker — edit it there' : r.note || 'Recorded here · tap to edit'}</span>
+                        </span>
+                      </>
+                    )
+                    return r.mirrored ? (
+                      <div key={r.id} className="vault-link-row" style={{ cursor: 'default' }} data-testid={`premium-${r.id}`}>{body}</div>
+                    ) : (
+                      <button key={r.id} type="button" className="vault-link-row" onClick={() => startEditPremium(r)} data-testid={`premium-${r.id}`} aria-label={`Edit premium ${INR(r.amount || 0)} on ${fmtDate(r.date)}`}>
+                        {body}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </ModalShell>
+        )
+      })()}
+
       {premiumMode && (
         <ModalShell
-          title="Record premium"
+          title={premiumMode === 'edit' ? 'Edit premium' : premiumForm.policy_id ? `Record premium · ${policyName.get(premiumForm.policy_id) || 'Policy'}` : 'Record premium'}
           onClose={() => { setPremiumMode(null); setError('') }}
           error={error}
           footer={
             <ModalActions
               secondaryLabel="Cancel"
               primaryLabel="Save"
-              onSecondary={() => setPremiumMode(null)}
+              onSecondary={() => { setPremiumMode(null); setError('') }}
               onPrimary={savePremium}
               disabled={saving}
+              leading={premiumMode === 'edit' ? (
+                <button
+                  type="button"
+                  className="ui-kit-btn ui-kit-btn--solid btn-red"
+                  disabled={saving}
+                  onClick={() => {
+                    const row = premiums.find(r => r.id === premiumForm.id)
+                    if (row) setRemoveTarget(row)
+                  }}
+                >
+                  Remove
+                </button>
+              ) : null}
             />
           }
         >
-          <form onSubmit={(e: FormEvent) => { e.preventDefault(); void savePremium() }} style={{ display: 'grid', gap: 12 }}>
+          <form noValidate onSubmit={(e: FormEvent) => { e.preventDefault(); void savePremium() }} style={{ display: 'grid', gap: 12 }}>
             <FormField label="Policy">
               <select
                 className="form-inp"
                 value={premiumForm.policy_id}
+                disabled={premiumMode === 'edit'}
                 onChange={e => {
                   const policy = rows.find(r => r.id === e.target.value)
                   setPremiumForm(f => ({
@@ -1117,95 +1396,6 @@ export default function VaultInsurancePage() {
               instead — that keeps it one fact rather than two.
             </div>
           </form>
-        </ModalShell>
-      )}
-
-      {detail && (
-        <ModalShell
-          title={detail.plan_name || detail.policy_owner || 'Insurance Policy'}
-          onClose={() => { setDetail(null); setError('') }}
-          error={error}
-          footer={
-            <ModalActions
-              secondaryLabel="Edit"
-              primaryLabel="Close"
-              onSecondary={() => {
-                setDetail(null)
-                startEdit(detail)
-              }}
-              onPrimary={() => setDetail(null)}
-              leading={<button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void requestDelete(detail.id)} disabled={saving}>{saving ? 'Deleting…' : deleteConfirm && deleteId === detail.id ? 'Confirm delete?' : 'Delete'}</button>}
-            />
-          }
-        >
-          <div style={{ display: 'grid', gap: 12 }}>
-            {(() => {
-              // The card no longer carries these buttons — it was three stacked
-              // controls in one corner. They belong here, where there is room to
-              // label them.
-              const app = apps.find(item => item.app_uuid === detail.app_uuid)
-              const links: Array<{ label: string; url: string }> = []
-              if (app?.app_link) links.push({ label: `Open ${app.app_name}`, url: app.app_link })
-              if (detail.ecard_url) links.push({ label: 'View e-card', url: detail.ecard_url })
-              if (!links.length) return null
-              return (
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {links.map(l => (
-                    <button
-                      key={l.label}
-                      type="button"
-                      className="ui-kit-btn ui-kit-btn--soft"
-                      onClick={() => openInNewTab(l.url)}
-                    >
-                      <ExternalLink size={14} />
-                      <span>{l.label}</span>
-                    </button>
-                  ))}
-                </div>
-              )
-            })()}
-            {/* Identity heads the sheet: the plan you are looking at, and the
-                number you quote to the insurer. The number is the one field
-                anyone needs to copy, so the button lives with it. */}
-            <div style={{ display: 'grid', gap: 8, padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)' }}>
-              <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>Plan Name</div>
-              <div style={{ color: 'var(--text)', fontWeight: 550, wordBreak: 'break-word', minWidth: 0 }}>
-                {detail.plan_name || 'Untitled Policy'}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em', marginTop: 4 }}>Policy Number</div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <div style={{ color: 'var(--text)', fontWeight: 650, fontVariantNumeric: 'tabular-nums', letterSpacing: '.02em', wordBreak: 'break-word', minWidth: 0 }}>
-                  {detail.policy_number || '—'}
-                </div>
-                {detail.policy_number && (
-                  <button
-                    type="button"
-                    className="ui-kit-btn ui-kit-btn--soft ui-kit-btn-inline"
-                    onClick={() => void copyToClipboard(detail.policy_number).then(ok =>
-                      toast.show(ok ? 'Policy number copied' : "Couldn't copy — the browser blocked the clipboard", ok ? 'ok' : 'error'),
-                    )}
-                    style={{ width: 44, height: 44, padding: 0, justifyContent: 'center', flexShrink: 0 }}
-                    aria-label="Copy policy number"
-                    title="Copy policy number"
-                  >
-                    <Copy size={14} />
-                  </button>
-                )}
-              </div>
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-              {detailRows.map(([label, value]) => {
-                return (
-                  <div key={label} style={{ display: 'grid', gap: 8, alignContent: 'start', padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)' }}>
-                    <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>{label}</div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <div style={{ color: 'var(--text)', fontWeight: 550, wordBreak: 'break-word', minWidth: 0 }}>{value}</div>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
         </ModalShell>
       )}
 

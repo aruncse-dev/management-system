@@ -21,7 +21,8 @@ export type DueItem = {
   dueDate: string
   /** Negative = overdue. */
   daysLeft: number
-  kind: Renewal['kind']
+  /** `document`: an ID document expiring — a date to act on, not money. */
+  kind: Renewal['kind'] | 'document'
   /** The subscription / policy row id, when the summary carried one — the link a payment is filed under. */
   id?: string
   paymentMethod: string
@@ -38,9 +39,23 @@ export type LowBalanceAlert = {
   items: DueItem[]
 }
 
+export type DocumentReminder = {
+  key: string
+  /** "Passport · Asha". */
+  name: string
+  expiry: string
+  /** Negative once expired. */
+  daysLeft: number
+}
+
+/** Documents are listed this far ahead — a passport renewal takes weeks. */
+export const DOC_SHOW_DAYS = 60
+
 export type Reminders = {
   /** Due within `SHOW_DAYS` (or overdue), soonest first. */
   items: DueItem[]
+  /** ID documents expired or expiring within `DOC_SHOW_DAYS`, soonest first. Never money. */
+  documents: DocumentReminder[]
   /** Due within `ALERT_DAYS` (or overdue). */
   imminent: DueItem[]
   lowBalance: LowBalanceAlert[]
@@ -88,10 +103,10 @@ export function matchAccount(
 }
 
 export function buildReminders(
-  summary: Pick<DashboardSummary, 'committed' | 'accounts'> | null,
+  summary: Pick<DashboardSummary, 'committed' | 'accounts' | 'documentsExpiring'> | null,
   creditSources: readonly string[] = [],
 ): Reminders {
-  if (!summary) return { items: [], imminent: [], lowBalance: [] }
+  if (!summary) return { items: [], documents: [], imminent: [], lowBalance: [] }
   const accounts = summary.accounts ?? []
 
   const items: DueItem[] = summary.committed.upcomingRenewals
@@ -135,7 +150,25 @@ export function buildReminders(
     .filter(g => g.shortfall > 0)
     .sort((a, b) => b.shortfall - a.shortfall)
 
-  return { items, imminent, lowBalance }
+  const documents: DocumentReminder[] = (summary.documentsExpiring ?? [])
+    .filter(d => d.daysLeft <= DOC_SHOW_DAYS)
+    .map(d => ({
+      key: `document:${d.docUuid}`,
+      name: [d.docType, d.personName].filter(Boolean).join(' · '),
+      expiry: d.expiry,
+      daysLeft: d.daysLeft,
+    }))
+    .sort((a, b) => a.daysLeft - b.daysLeft)
+
+  return { items, documents, imminent, lowBalance }
+}
+
+/** "Expired 3 days ago", "Expires today", "Expires in 12 days". */
+export function expiryLabel(daysLeft: number): string {
+  if (daysLeft < 0) return `Expired ${-daysLeft} day${daysLeft === -1 ? '' : 's'} ago`
+  if (daysLeft === 0) return 'Expires today'
+  if (daysLeft === 1) return 'Expires tomorrow'
+  return `Expires in ${daysLeft} days`
 }
 
 /** "today", "tomorrow", "in 3 days", "2 days overdue". */

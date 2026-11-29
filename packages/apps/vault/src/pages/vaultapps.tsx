@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { Copy, Globe, GraduationCap, Layers3, Lock, Plus, Search, AppWindow } from 'lucide-react'
+import { Copy, ExternalLink, Globe, GraduationCap, Landmark, Layers3, Lock, Plus, Search, Shield, AppWindow } from 'lucide-react'
 import { api, type AppSecretField, type RawVaultAppRow } from '../api'
 import { FormField, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, openExternal } from '../ui'
 import { useVaultLock } from '../vaultLock'
 import { copyToClipboard } from '../clipboard'
 import { useVaultToast } from '../components/VaultToast'
 import { IconButton, SecretField, SecretInput, SecretRow, secretPayload, type SecretEdit } from '../components/secrets'
+import { DetailActions, DetailFooter, LinkRow, LinkSection, useOpenParam, useOpenVaultItem, useVaultIndex } from '../components/vaultLinks'
 
 type AppFormState = {
   app_uuid: string
@@ -47,6 +48,26 @@ function normalizeBoolean(value: boolean) {
   return value ? 'Yes' : 'No'
 }
 
+/** Sentinel in the category picker: "type a new one". */
+const NEW_CATEGORY = '__new__'
+
+/** A link the browser can open: https://…, or a bare domain we can put https:// in front of. */
+function linkProblem(label: string, value: string): string | null {
+  const v = value.trim()
+  if (!v) return null
+  if (/^https?:\/\/\S+\.\S+/i.test(v)) return null
+  if (/^[a-z][a-z0-9+.-]*:/i.test(v)) return null // app schemes (intent:, upi:) are fine
+  if (/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(v)) return null
+  return `${label} doesn't look like a web address — use one like https://example.com`
+}
+
+/** Bare domains get https:// so "Open" works. */
+function normalizeLink(value: string): string {
+  const v = value.trim()
+  if (!v || /^[a-z][a-z0-9+.-]*:/i.test(v)) return v
+  return `https://${v}`
+}
+
 function categoryIcon(category: string) {
   const c = category.trim().toLowerCase()
   if (!c) return <AppWindow size={16} />
@@ -80,6 +101,11 @@ export default function VaultAppsPage() {
   useEffect(() => { setRevealed({}); secretCache.current = {} }, [lockEpoch])
   const [deleteUuid, setDeleteUuid] = useState('')
   const [deleteConfirm, setDeleteConfirm] = useState(false)
+  /** Category picker: an existing category, or NEW_CATEGORY with `form.category` typed. */
+  const [categoryPick, setCategoryPick] = useState('')
+  const openItem = useOpenVaultItem()
+  // Bank accounts and policies that use the open app (app_uuid on both).
+  const { index } = useVaultIndex(Boolean(detail))
 
   const load = async () => {
     setLoading(true)
@@ -95,6 +121,18 @@ export default function VaultAppsPage() {
   }
 
   useEffect(() => { void load() }, [])
+
+  useOpenParam(!loading, id => {
+    const row = rows.find(r => r.app_uuid === id)
+    if (row) setDetail(row)
+    return Boolean(row)
+  })
+
+  /** Categories already in use, so a new app joins a group instead of starting a typo'd one. */
+  const categories = useMemo(
+    () => [...new Set(rows.map(r => (r.category || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    [rows],
+  )
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -126,6 +164,7 @@ export default function VaultAppsPage() {
   }, [filteredRows])
 
   const startAdd = () => {
+    setCategoryPick(categories.length ? '' : NEW_CATEGORY)
     setMode('add')
     setEditingUuid('')
     setForm(EMPTY_FORM)
@@ -136,6 +175,8 @@ export default function VaultAppsPage() {
   }
 
   const startEdit = (row: RawVaultAppRow) => {
+    const cat = (row.category || '').trim()
+    setCategoryPick(cat ? cat : categories.length ? '' : NEW_CATEGORY)
     setMode('edit')
     setEditingUuid(row.app_uuid)
     setForm(toForm(row))
@@ -157,7 +198,16 @@ export default function VaultAppsPage() {
 
   const save = async () => {
     if (!form.app_name.trim()) {
-      setError('App name is required')
+      setError('Give the app a name, e.g. "HDFC NetBanking"')
+      return
+    }
+    if (categoryPick === NEW_CATEGORY && !form.category.trim()) {
+      setError('Type the new category, or pick one from the list')
+      return
+    }
+    const linkError = linkProblem('The app link', form.app_link) || linkProblem('The logo address', form.logo)
+    if (linkError) {
+      setError(linkError)
       return
     }
     setSaving(true)
@@ -167,8 +217,8 @@ export default function VaultAppsPage() {
         app_uuid: form.app_uuid || undefined,
         app_name: form.app_name.trim(),
         category: form.category.trim(),
-        logo: form.logo.trim(),
-        app_link: form.app_link.trim(),
+        logo: normalizeLink(form.logo),
+        app_link: normalizeLink(form.app_link),
         two_factor_enabled: form.two_factor_enabled,
         notes: form.notes.trim(),
       }
@@ -291,15 +341,15 @@ export default function VaultAppsPage() {
       ) : (
         <div className="ui-stack">
           {filteredRows.length === 0 ? (
-            <div style={{ padding: '18px 14px', color: 'var(--muted)', fontSize: 13, fontWeight: 550, textAlign: 'center' }}>
-              No apps found. Add one with the plus button.
+            <div className="vault-empty">
+              {rows.length === 0 ? 'No apps yet. Add one with the plus button.' : 'No apps match.'}
             </div>
           ) : (
             groupedRows.map(([category, group]) => (
             <div key={category} style={{ display: 'grid', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', padding: '4px 2px' }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--muted)' }}>{category}</div>
-                <div style={{ fontSize: 11, color: 'var(--muted)' }}>{group.length}</div>
+              <div className="vault-group-hd">
+                <div>{category}</div>
+                <div>{group.length}</div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 4 }}>
             {group.map(row => (
@@ -307,11 +357,12 @@ export default function VaultAppsPage() {
                 key={row.app_uuid}
                 style={{
                   position: 'relative',
-                  aspectRatio: '1 / 1',
                 }}
               >
                 <button
                   type="button"
+                  className="vault-app-tile"
+                  aria-label={`${row.app_name || 'Untitled App'}${row.two_factor_enabled ? ', 2FA on' : ''}`}
                   onClick={() => setDetail(row)}
                   style={{
                     textAlign: 'left',
@@ -319,7 +370,7 @@ export default function VaultAppsPage() {
                     borderRadius: 18,
                     background: 'var(--card)',
                     padding: 10,
-                    aspectRatio: '1 / 1',
+                    minHeight: 118,
                     display: 'grid',
                     alignContent: 'center',
                     justifyItems: 'center',
@@ -331,13 +382,18 @@ export default function VaultAppsPage() {
                     height: '100%',
                   }}
                 >
-                  <div style={{ display: 'grid', placeItems: 'center', gap: 8, minWidth: 0, textAlign: 'center', width: '100%' }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: 'transparent', padding: 0, margin: 0, color: 'var(--navy)', flexShrink: 0, lineHeight: 0, width: 52, height: 52 }}>
-                      {appIcon(row, 52)}
+                  <div style={{ display: 'grid', placeItems: 'center', gap: 6, minWidth: 0, textAlign: 'center', width: '100%' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: 'transparent', padding: 0, margin: 0, color: 'var(--navy)', flexShrink: 0, lineHeight: 0, width: 44, height: 44 }}>
+                      {appIcon(row, 44)}
                     </span>
-                    <div style={{ minWidth: 0, width: '100%', paddingInline: 4 }}>
-                      <div style={{ fontSize: 13, fontWeight: 620, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'normal', lineHeight: 1.25, textAlign: 'center' }}>
+                    <div style={{ minWidth: 0, width: '100%', paddingInline: 4, display: 'grid', gap: 3 }}>
+                      <div className="vault-app-tile-name">
                         {row.app_name || 'Untitled App'}
+                      </div>
+                      {/* Only what the list knows: whether a login is saved, and 2FA. Never the username itself. */}
+                      <div className="vault-app-tile-hint" data-testid="app-tile-hint">
+                        <span>{row.has_username || row.has_password ? 'Login saved' : 'No login'}</span>
+                        {row.two_factor_enabled ? <span className="vault-badge">2FA</span> : null}
                       </div>
                     </div>
                   </div>
@@ -389,18 +445,44 @@ export default function VaultAppsPage() {
             />
           }
         >
-          <form onSubmit={(e: FormEvent) => { e.preventDefault(); void save() }} style={{ display: 'grid', gap: 12 }}>
+          <form noValidate onSubmit={(e: FormEvent) => { e.preventDefault(); void save() }} style={{ display: 'grid', gap: 12 }}>
             <FormField label="App Name">
-              <input className="form-inp" value={form.app_name} onChange={e => setForm(f => ({ ...f, app_name: e.target.value }))} />
+              <input className="form-inp" autoComplete="off" value={form.app_name} onChange={e => setForm(f => ({ ...f, app_name: e.target.value }))} />
             </FormField>
             <FormField label="Category">
-              <input className="form-inp" value={form.category} onChange={e => setForm(f => ({ ...f, category: e.target.value }))} />
+              <select
+                className="form-inp"
+                value={categoryPick}
+                onChange={e => {
+                  const v = e.target.value
+                  setCategoryPick(v)
+                  setForm(f => ({ ...f, category: v === NEW_CATEGORY ? '' : v }))
+                }}
+              >
+                <option value="">{categories.length ? 'Choose…' : 'No category'}</option>
+                {categories.map(c => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+                <option value={NEW_CATEGORY}>New category…</option>
+              </select>
             </FormField>
-            <FormField label="Logo URL">
-              <input className="form-inp" value={form.logo} onChange={e => setForm(f => ({ ...f, logo: e.target.value }))} />
+            {categoryPick === NEW_CATEGORY && (
+              <FormField label="New category">
+                <input
+                  className="form-inp"
+                  autoComplete="off"
+                  autoCapitalize="words"
+                  placeholder="e.g. Banking, Shopping"
+                  value={form.category}
+                  onChange={e => setForm(f => ({ ...f, category: e.target.value }))}
+                />
+              </FormField>
+            )}
+            <FormField label="App link">
+              <input className="form-inp" type="url" inputMode="url" autoComplete="off" autoCapitalize="none" placeholder="https://…" value={form.app_link} onChange={e => setForm(f => ({ ...f, app_link: e.target.value }))} />
             </FormField>
-            <FormField label="App Link">
-              <input className="form-inp" value={form.app_link} onChange={e => setForm(f => ({ ...f, app_link: e.target.value }))} />
+            <FormField label="Logo image link (optional)">
+              <input className="form-inp" type="url" inputMode="url" autoComplete="off" autoCapitalize="none" placeholder="https://…/logo.png" value={form.logo} onChange={e => setForm(f => ({ ...f, logo: e.target.value }))} />
             </FormField>
             {(['username', 'password'] as const).map(field => {
               const current = rows.find(r => r.app_uuid === editingUuid)
@@ -417,7 +499,7 @@ export default function VaultAppsPage() {
                 </SecretField>
               )
             })}
-            <FormField label="Two Factor Enabled">
+            <FormField label="Two-factor (OTP) login">
               <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, color: 'var(--text)', fontWeight: 550 }}>
                 <input type="checkbox" checked={form.two_factor_enabled} onChange={e => setForm(f => ({ ...f, two_factor_enabled: e.target.checked }))} />
                 Enabled
@@ -430,28 +512,36 @@ export default function VaultAppsPage() {
         </ModalShell>
       )}
 
-      {detail && (
+      {detail && (() => {
+        const banks = index.banks.filter(b => b.app_uuid === detail.app_uuid)
+        const policies = index.policies.filter(p => p.app_uuid === detail.app_uuid)
+        return (
         <ModalShell
           title={detail.app_name || 'Untitled App'}
           onClose={closeDetail}
           error={error}
           footer={
-            <ModalActions
-              secondaryLabel="Edit"
-              primaryLabel="Open"
-              onSecondary={() => {
+            <DetailFooter
+              onClose={closeDetail}
+              onEdit={() => {
                 const row = detail
                 closeDetail()
                 startEdit(row)
               }}
-              onPrimary={() => {
-                if (detail.app_link) openExternal(detail.app_link)
-              }}
-              leading={<button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void remove(detail.app_uuid)} disabled={saving}>{saving ? 'Deleting…' : deleteConfirm && deleteUuid === detail.app_uuid ? 'Confirm delete?' : 'Delete'}</button>}
+              deleteButton={<button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void remove(detail.app_uuid)} disabled={saving}>{saving ? 'Deleting…' : deleteConfirm && deleteUuid === detail.app_uuid ? 'Confirm delete?' : 'Delete'}</button>}
             />
           }
         >
           <div style={{ display: 'grid', gap: 18 }}>
+            {/* No link, no Open button — it used to sit there doing nothing. */}
+            {detail.app_link ? (
+              <DetailActions>
+                <button type="button" className="ui-kit-btn ui-kit-btn--solid" onClick={() => openExternal(detail.app_link)}>
+                  <ExternalLink size={14} />
+                  <span>Open {detail.app_name || 'app'}</span>
+                </button>
+              </DetailActions>
+            ) : null}
             <div style={{ display: 'grid', gap: 12 }}>
               {detail.category && <RowDetail label="Category" value={detail.category} />}
               {detail.app_link && <RowDetail label="Launch URL" value={detail.app_link} action={<IconButton label="Copy URL" onClick={() => void copy('URL', detail.app_link)}><Copy size={15} /></IconButton>} />}
@@ -472,12 +562,37 @@ export default function VaultAppsPage() {
                     onCopy={() => void copySecret(detail, field)}
                   />
                 ))}
-              {detail.two_factor_enabled && <RowDetail label="2FA" value={normalizeBoolean(!!detail.two_factor_enabled)} />}
+              <RowDetail label="Two-factor (OTP)" value={normalizeBoolean(!!detail.two_factor_enabled)} />
               {detail.notes && <RowDetail label="Notes" value={detail.notes} />}
             </div>
+            <LinkSection title="Bank accounts using this login" count={banks.length}>
+              {banks.map(b => (
+                <LinkRow
+                  key={b.id}
+                  testId={`app-bank-${b.id}`}
+                  icon={<Landmark size={18} />}
+                  title={b.bank_name || 'Bank'}
+                  sub={[b.account_holder_name, b.account_no_last4 ? `A/c ••${b.account_no_last4}` : ''].filter(Boolean).join(' · ')}
+                  onClick={() => openItem('bank', b.id)}
+                />
+              ))}
+            </LinkSection>
+            <LinkSection title="Policies using this login" count={policies.length}>
+              {policies.map(p => (
+                <LinkRow
+                  key={p.id}
+                  testId={`app-policy-${p.id}`}
+                  icon={<Shield size={18} />}
+                  title={p.plan_name || 'Policy'}
+                  sub={p.insurer || ''}
+                  onClick={() => openItem('policy', p.id)}
+                />
+              ))}
+            </LinkSection>
           </div>
         </ModalShell>
-      )}
+        )
+      })()}
 
       {toast.node}
     </div>

@@ -11,11 +11,14 @@ import {
   Plane,
   Plus,
   Search,
+  User,
   Vote,
   Wallet,
 } from 'lucide-react'
 import { api, type DocumentRow, type PersonRow } from '../api'
-import { FormField, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, TransactionCard, externalLinkClick, openExternal } from '../ui'
+import { FormField, HoldingCard, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, externalLinkClick, openExternal } from '../ui'
+import { IconButton } from '../components/secrets'
+import { DetailActions, DetailField, DetailFooter, DetailGrid, LinkRow, LinkSection, expiryInfo, fmtDay, useOpenParam, useOpenVaultItem } from '../components/vaultLinks'
 import { maskTail } from '../utils'
 import { copyToClipboard } from '../clipboard'
 import { useVaultToast } from '../components/VaultToast'
@@ -115,20 +118,6 @@ function DocumentDrivePreview({ url }: { url: string }) {
   )
 }
 
-function expiryTone(expiry: string): 'red' | 'amber' | 'navy' {
-  if (!expiry.trim()) return 'navy'
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const raw = expiry.trim()
-  const exp = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00`) : new Date(raw)
-  if (Number.isNaN(exp.getTime())) return 'navy'
-  exp.setHours(0, 0, 0, 0)
-  const diff = Math.floor((exp.getTime() - today.getTime()) / 86400000)
-  if (diff < 30) return 'red'
-  if (diff < 90) return 'amber'
-  return 'navy'
-}
-
 export default function VaultDocumentsPage() {
   const [persons, setPersons] = useState<PersonRow[]>([])
   const [rows, setRows] = useState<DocumentRow[]>([])
@@ -139,9 +128,11 @@ export default function VaultDocumentsPage() {
   const [mode, setMode] = useState<'add' | 'edit' | null>(null)
   const [form, setForm] = useState<FormState>(EMPTY)
   const [saving, setSaving] = useState(false)
-  const [copied, setCopied] = useState<string | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState(false)
+  /** Read-only sheet a card opens; Edit goes on to the form. */
+  const [detail, setDetail] = useState<DocumentRow | null>(null)
   const toast = useVaultToast()
+  const openItem = useOpenVaultItem()
 
   const load = async () => {
     setLoading(true)
@@ -159,6 +150,32 @@ export default function VaultDocumentsPage() {
 
   useEffect(() => { void load() }, [])
 
+  useOpenParam(!loading, id => {
+    const row = rows.find(r => r.doc_uuid === id)
+    if (row) openDetail(row)
+    return Boolean(row)
+  })
+
+  const openDetail = (row: DocumentRow) => {
+    setDetail(row)
+    setError('')
+    setDeleteConfirm(false)
+  }
+
+  const closeDetail = () => {
+    setDetail(null)
+    setError('')
+    setDeleteConfirm(false)
+  }
+
+  const startEdit = (row: DocumentRow) => {
+    setDetail(null)
+    setMode('edit')
+    setForm(toForm(row))
+    setError('')
+    setDeleteConfirm(false)
+  }
+
   const nameById = useMemo(() => {
     const m = new Map<string, string>()
     persons.forEach(p => m.set(p.person_uuid, p.name || p.person_uuid))
@@ -173,35 +190,47 @@ export default function VaultDocumentsPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return rowsAfterPerson
+    // Never the document number or link: ID numbers are treated as secrets.
     return rowsAfterPerson.filter(r =>
-      [r.doc_type, r.doc_number, r.drive_url, r.notes, nameById.get(r.person_uuid)].join(' ').toLowerCase().includes(q),
+      [r.doc_type, r.notes, nameById.get(r.person_uuid)].join(' ').toLowerCase().includes(q),
     )
   }, [rowsAfterPerson, search, nameById])
+
+  /** Documents grouped by whose they are, people in the Persons order; a document whose person is gone goes last. */
+  const grouped = useMemo(() => {
+    const order = new Map(persons.map((p, i) => [p.person_uuid, i]))
+    const groups = new Map<string, DocumentRow[]>()
+    for (const r of filtered) {
+      const list = groups.get(r.person_uuid)
+      if (list) list.push(r)
+      else groups.set(r.person_uuid, [r])
+    }
+    return [...groups.entries()].sort(
+      ([a], [b]) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER),
+    )
+  }, [filtered, persons])
 
   const closeForm = () => {
     setMode(null)
     setForm(EMPTY)
-    setCopied(null)
     setDeleteConfirm(false)
     setError('')
   }
 
   /** ID numbers (Aadhaar, PAN…) are treated as secrets: cleared from the clipboard after 30 s. */
-  const copyDocNumber = async (text: string, uuid: string) => {
+  const copyDocNumber = async (text: string) => {
     const ok = await copyToClipboard(text, { secret: true })
-    if (ok) {
-      setCopied(uuid)
-      window.setTimeout(() => setCopied(null), 1500)
-      toast.show('Document number copied · clears in 30 s')
-    } else {
-      toast.show("Couldn't copy — the browser blocked the clipboard", 'error')
-    }
+    toast.show(ok ? 'Document number copied · clears in 30 s' : "Couldn't copy — the browser blocked the clipboard", ok ? 'ok' : 'error')
   }
 
   const save = async () => {
     setDeleteConfirm(false)
     if (!form.person_uuid.trim()) {
-      setError('Person is required')
+      setError('Choose whose document this is')
+      return
+    }
+    if (form.expiry.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(form.expiry.trim())) {
+      setError('Pick the expiry date from the calendar')
       return
     }
     setSaving(true)
@@ -236,14 +265,19 @@ export default function VaultDocumentsPage() {
     }
   }
 
+  /** The open edit form's document, else the open detail sheet's. */
+  const deleteTarget = mode === 'edit' ? form.doc_uuid : detail?.doc_uuid || ''
+
   const confirmDeleteDocument = async () => {
-    if (mode !== 'edit' || !form.doc_uuid) return
+    if (!deleteTarget) return
     setSaving(true)
     setError('')
     try {
-      await api.deleteDocument(form.doc_uuid)
+      await api.deleteDocument(deleteTarget)
       await load()
       closeForm()
+      closeDetail()
+      toast.show('Document deleted')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Delete failed')
     } finally {
@@ -253,7 +287,7 @@ export default function VaultDocumentsPage() {
   }
 
   const requestDelete = async () => {
-    if (mode !== 'edit' || !form.doc_uuid) return
+    if (!deleteTarget) return
     if (!deleteConfirm) {
       setDeleteConfirm(true)
       return
@@ -261,11 +295,15 @@ export default function VaultDocumentsPage() {
     await confirmDeleteDocument()
   }
 
-  const copyKey = mode === 'add' ? '_new' : form.doc_uuid
+  const deleteButton = (
+    <button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void requestDelete()} disabled={saving}>
+      {saving ? 'Deleting…' : deleteConfirm ? 'Confirm delete?' : 'Delete'}
+    </button>
+  )
 
   return (
     <div className="ui-kit-page-shell monthly-subpage" style={{ paddingTop: 0 }}>
-      <SectionBlock title="Documents" icon={<FileText size={16} />} right={<SectionChip>{filtered.length}</SectionChip>}>
+      <SectionBlock title="Documents" icon={<FileText size={16} />} right={<SectionChip>{rows.length}</SectionChip>}>
         <div className="ui-stack">
           <FormField label="Filter by person">
             <select className="form-inp" value={filterPerson} onChange={e => setFilterPerson(e.target.value)}>
@@ -275,26 +313,48 @@ export default function VaultDocumentsPage() {
               ))}
             </select>
           </FormField>
-          <SearchField value={search} placeholder="Search…" onChange={setSearch} onClear={() => setSearch('')} prefix={<Search size={14} />} />
+          <SearchField value={search} placeholder="Search documents…" onChange={setSearch} onClear={() => setSearch('')} prefix={<Search size={14} />} />
           {error && !mode && <div className="settings-alert">⚠ {error}</div>}
           {loading ? (
-            <div className="muted" style={{ fontSize: 13 }}>Loading…</div>
+            <div className="ui-kit-loading ui-kit-loading--page">Loading…</div>
+          ) : filtered.length === 0 ? (
+            <div className="vault-empty" data-testid="documents-empty">
+              {rows.length === 0
+                ? 'No documents yet. Add Aadhaar, PAN, passport and the rest with the plus button.'
+                : filterPerson && rowsAfterPerson.length === 0
+                  ? `No documents for ${nameById.get(filterPerson) || 'this person'} yet.`
+                  : 'No documents match.'}
+            </div>
           ) : (
-            <div className="txn-cards">
-              {filtered.map(r => (
-                <TransactionCard
-                  key={r.doc_uuid}
-                  title={nameById.get(r.person_uuid) || '—'}
-                  amount={maskTail(r.doc_number) || '—'}
-                  amountLabel="Doc No"
-                  type={<DocumentDrivePreview url={r.drive_url || ''} />}
-                  typeLabel="Preview"
-                  date={r.doc_type || '—'}
-                  dateLabel="Document type"
-                  tone={expiryTone(r.expiry || '')}
-                  icon={documentTypeIcon(r.doc_type)}
-                  onClick={() => { setMode('edit'); setForm(toForm(r)); setError(''); setCopied(null); setDeleteConfirm(false) }}
-                />
+            <div className="ui-stack">
+              {grouped.map(([personUuid, list]) => (
+                <div key={personUuid} style={{ display: 'grid', gap: 6 }} data-group={nameById.get(personUuid) || 'Unknown person'}>
+                  <div className="vault-group-hd">
+                    <div>{nameById.get(personUuid) || 'Unknown person'}</div>
+                    <div>{list.length} {list.length === 1 ? 'document' : 'documents'}</div>
+                  </div>
+                  {list.map(r => {
+                    const exp = expiryInfo(r.expiry)
+                    return (
+                      <HoldingCard
+                        key={r.doc_uuid}
+                        className="vault-doc-card"
+                        title={r.doc_type || 'Document'}
+                        subtitle={nameById.get(r.person_uuid) || 'Unknown person'}
+                        icon={documentTypeIcon(r.doc_type)}
+                        iconBackground
+                        leftLabel="Number"
+                        leftValue={maskTail(r.doc_number) || '—'}
+                        rightLabel="Expiry"
+                        rightValue={exp ? fmtDay(exp.iso) : 'No expiry'}
+                        rightTop={<DocumentDrivePreview url={r.drive_url || ''} />}
+                        chips={exp && exp.tone !== 'muted' ? <span className={`policy-chip policy-chip--${exp.tone}`}>{exp.label}</span> : undefined}
+                        accentTone={exp?.tone === 'red' ? 'red' : exp?.tone === 'amber' ? 'amber' : 'navy'}
+                        onClick={() => openDetail(r)}
+                      />
+                    )
+                  })}
+                </div>
               ))}
             </div>
           )}
@@ -304,7 +364,7 @@ export default function VaultDocumentsPage() {
       <button
         type="button"
         className="ui-kit-btn ui-kit-btn--solid"
-        onClick={() => { setMode('add'); setForm({ ...EMPTY, person_uuid: filterPerson }); setError(''); setCopied(null); setDeleteConfirm(false) }}
+        onClick={() => { setMode('add'); setForm({ ...EMPTY, person_uuid: filterPerson }); setError(''); setDeleteConfirm(false) }}
         style={{
           position: 'fixed',
           right: 16,
@@ -334,16 +394,12 @@ export default function VaultDocumentsPage() {
               primaryLabel={mode === 'add' ? 'Add' : 'Save'}
               onSecondary={closeForm}
               onPrimary={() => void save()}
-              leading={mode === 'edit' ? (
-                <button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void requestDelete()} disabled={saving}>
-                  {saving ? 'Deleting…' : deleteConfirm ? 'Confirm delete?' : 'Delete'}
-                </button>
-              ) : null}
+              leading={mode === 'edit' ? deleteButton : null}
               disabled={saving}
             />
           }
         >
-          <form onSubmit={(e: FormEvent) => { e.preventDefault(); void save() }} style={{ display: 'grid', gap: 12 }}>
+          <form noValidate onSubmit={(e: FormEvent) => { e.preventDefault(); void save() }} style={{ display: 'grid', gap: 12 }}>
             <FormField label="Person">
               <select className="form-inp" value={form.person_uuid} onChange={e => setForm(f => ({ ...f, person_uuid: e.target.value }))}>
                 <option value="">Select…</option>
@@ -361,18 +417,28 @@ export default function VaultDocumentsPage() {
             </FormField>
             <FormField label="Document number">
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                <input className="form-inp" style={{ flex: 1 }} value={form.doc_number} onChange={e => setForm(f => ({ ...f, doc_number: e.target.value }))} />
+                <input
+                  className="form-inp"
+                  style={{ flex: 1 }}
+                  value={form.doc_number}
+                  // Aadhaar is digits; PAN, passport and licence numbers are capitals.
+                  inputMode={form.doc_type === 'Aadhaar' ? 'numeric' : 'text'}
+                  autoCapitalize="characters"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  onChange={e => setForm(f => ({ ...f, doc_number: e.target.value }))}
+                />
                 {form.doc_number.trim() ? (
-                  <button type="button" className="ui-kit-btn ui-kit-btn--soft" title="Copy" onClick={() => void copyDocNumber(form.doc_number.trim(), copyKey)}>
+                  <IconButton label="Copy document number" onClick={() => void copyDocNumber(form.doc_number.trim())}>
                     <Copy size={14} />
-                    {copied === copyKey ? <span style={{ marginLeft: 4, fontSize: 11 }}>Copied</span> : null}
-                  </button>
+                  </IconButton>
                 ) : null}
               </div>
             </FormField>
             <FormField label="Drive URL">
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                <input className="form-inp" style={{ flex: 1 }} value={form.drive_url} onChange={e => setForm(f => ({ ...f, drive_url: e.target.value }))} placeholder="https://…" />
+                <input className="form-inp" style={{ flex: 1 }} type="url" inputMode="url" autoComplete="off" autoCapitalize="none" value={form.drive_url} onChange={e => setForm(f => ({ ...f, drive_url: e.target.value }))} placeholder="https://…" />
                 {/^https?:\/\//i.test(form.drive_url.trim()) ? (
                   <a
                     href={form.drive_url.trim()}
@@ -381,7 +447,7 @@ export default function VaultDocumentsPage() {
                     rel="noopener noreferrer"
                     onClick={externalLinkClick}
                     className="ui-kit-btn ui-kit-btn--soft"
-                    style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', textDecoration: 'none', width: 44, height: 44, padding: 0 }}
                     title="Open / download"
                   >
                     <Download size={14} />
@@ -389,8 +455,9 @@ export default function VaultDocumentsPage() {
                 ) : null}
               </div>
             </FormField>
-            <FormField label="Expiry (YYYY-MM-DD)">
-              <input className="form-inp" value={form.expiry} onChange={e => setForm(f => ({ ...f, expiry: e.target.value }))} />
+            <FormField label="Expiry date (optional)" hint={expiryInfo(form.expiry)?.label}>
+              {/* Stored as YYYY-MM-DD, the date input's own format. */}
+              <input className="form-inp" type="date" value={/^\d{4}-\d{2}-\d{2}/.test(form.expiry) ? form.expiry.slice(0, 10) : ''} onChange={e => setForm(f => ({ ...f, expiry: e.target.value }))} />
             </FormField>
             <FormField label="Notes">
               <textarea className="form-inp" rows={2} value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
@@ -399,6 +466,53 @@ export default function VaultDocumentsPage() {
           </form>
         </ModalShell>
       )}
+      {detail && (() => {
+        const exp = expiryInfo(detail.expiry)
+        const person = persons.find(p => p.person_uuid === detail.person_uuid)
+        const url = (detail.drive_url || '').trim()
+        return (
+          <ModalShell
+            title={[detail.doc_type || 'Document', person?.name].filter(Boolean).join(' · ')}
+            onClose={closeDetail}
+            error={error}
+            footer={<DetailFooter onClose={closeDetail} onEdit={() => startEdit(detail)} deleteButton={deleteButton} />}
+          >
+            <div style={{ display: 'grid', gap: 14 }}>
+              {/^https?:\/\//i.test(url) ? (
+                <DetailActions>
+                  <button type="button" className="ui-kit-btn ui-kit-btn--soft" onClick={() => openExternal(url)}>
+                    <ExternalLink size={14} />
+                    <span>Open document</span>
+                  </button>
+                </DetailActions>
+              ) : null}
+              <DetailGrid>
+                <DetailField label="Type" value={detail.doc_type || 'Document'} />
+                <DetailField label="Expiry" value={exp ? `${fmtDay(exp.iso)} · ${exp.label}` : 'No expiry'} />
+                {detail.doc_number ? (
+                  <DetailField
+                    label="Number"
+                    value={maskTail(detail.doc_number)}
+                    action={<IconButton label="Copy document number" onClick={() => void copyDocNumber(detail.doc_number.trim())}><Copy size={15} /></IconButton>}
+                  />
+                ) : null}
+                {detail.notes ? <DetailField label="Notes" value={detail.notes} wide /> : null}
+              </DetailGrid>
+              {person ? (
+                <LinkSection title="Person" count={1}>
+                  <LinkRow
+                    testId="doc-person"
+                    icon={<User size={18} />}
+                    title={person.name || 'Person'}
+                    sub={person.relation || 'Open their documents, policies and accounts'}
+                    onClick={() => openItem('person', person.person_uuid)}
+                  />
+                </LinkSection>
+              ) : null}
+            </div>
+          </ModalShell>
+        )
+      })()}
       {toast.node}
     </div>
   )
