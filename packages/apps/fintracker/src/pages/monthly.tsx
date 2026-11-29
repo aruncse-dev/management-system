@@ -407,6 +407,7 @@ export default function Monthly() {
                   </div>
                   <div style={{ fontSize: 12, opacity: 0.85 }}>{d.error}</div>
                 </div>
+                <div style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
                 <button type="button" className="btn btn-sm btn-green" disabled={busy} onClick={() => retryDraft(d)}>
                   {busy ? 'Saving…' : 'Retry'}
                 </button>
@@ -421,6 +422,7 @@ export default function Monthly() {
                 <button type="button" className="btn btn-sm btn-cancel" disabled={busy} onClick={() => dropDraft(d.id)}>
                   Discard
                 </button>
+                </div>
               </div>
             )
           })}
