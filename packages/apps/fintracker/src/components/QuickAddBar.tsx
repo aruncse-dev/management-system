@@ -5,6 +5,7 @@ import { api } from '../api'
 import { gasDate } from '../utils'
 import type { Transaction } from '../types'
 import { comboLine, completeWords, type QuickCombo } from '../lib/quickSuggest'
+import { useSheetHistory } from '@fintracker-vault/ui'
 
 /**
  * One-line spend entry, docked at the bottom of every tab.
@@ -71,6 +72,17 @@ export function QuickAddBar({
   suggestMode?: (category: string) => string
 }) {
   const [text, setText] = useState(initialText)
+  // Android Back works like Escape here: clears a typed line first, then closes
+  // the bar — instead of leaving the page.
+  const textRef = useRef(text)
+  textRef.current = text
+  useSheetHistory(true, () => {
+    if (textRef.current) {
+      setText('')
+      return false
+    }
+    onClose()
+  })
   /**
    * After a chip: the line is filled and the caret waits in front of it for
    * the amount, with the number keyboard up. Back to text on save, Escape or

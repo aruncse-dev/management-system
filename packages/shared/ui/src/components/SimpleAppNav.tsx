@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { LogOut } from 'lucide-react'
+import { runAfterSheetsClose, useSheetHistory } from './sheetHistory'
 
 const AUTH_GOOGLE_COOKIE = 'ft_google_authed'
 
@@ -32,6 +33,8 @@ export type SimpleAppNavProps = {
   onLogout?: () => void
   /** Shown at the bottom of the drawer, e.g. "f215a3f · 22 Nov, 16:47" — which deploy is running. */
   buildLabel?: string
+  /** Extra title-bar buttons, left of the menu button (e.g. search). */
+  actions?: ReactNode
 }
 
 export default function SimpleAppNav({
@@ -45,15 +48,21 @@ export default function SimpleAppNav({
   settingsItem,
   onLogout,
   buildLabel,
+  actions,
 }: SimpleAppNavProps) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
+  // Android Back closes the drawer / logout prompt instead of leaving the page.
+  useSheetHistory(drawerOpen, () => setDrawerOpen(false))
+  useSheetHistory(logoutConfirmOpen, () => setLogoutConfirmOpen(false))
 
   const normalizedPath = useMemo(() => (currentPath || '/').toLowerCase(), [currentPath])
 
   function go(path: string) {
-    onNavigate(path)
+    // Close first, then navigate once the drawer's Back entry is gone — so Back
+    // from the new page returns to the old one, not to a closed drawer.
     setDrawerOpen(false)
+    runAfterSheetsClose(() => onNavigate(path))
   }
 
   function isActive(path: string) {
@@ -69,9 +78,12 @@ export default function SimpleAppNav({
           </span>
           <span style={{ fontSize: 13, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase' }}>{barTitle}</span>
         </span>
-        <button type="button" className="nav-hamburger" onClick={() => setDrawerOpen(true)} aria-label="Open menu">
-          ☰
-        </button>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          {actions}
+          <button type="button" className="nav-hamburger" onClick={() => setDrawerOpen(true)} aria-label="Open menu">
+            ☰
+          </button>
+        </span>
       </nav>
       {drawerOpen && <div className="nav-overlay" onClick={() => setDrawerOpen(false)} role="presentation" />}
       <div className={`nav-drawer${drawerOpen ? ' open' : ''}`}>

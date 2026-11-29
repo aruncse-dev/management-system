@@ -6,7 +6,7 @@ import { api, RawLendingRow } from '../api'
 import { isMirroredRow, MIRRORED_ROW_NOTE } from '../lib/mirroredRows'
 import { LENDING_SHEET_SLUG_VIJAYA, normalizeLendingSheetSlug } from '../lib/lendingSheetSlug'
 import { useFormatMoney, useMoneyFormatting } from '../hooks/useFormatMoney'
-import { OptionCombobox, FormField, HoldingCard, KpiCard, KpiGrid, LoadingState, SearchField, SectionBlock, SectionChip } from '../ui'
+import { SheetBackdrop, OptionCombobox, FormField, HoldingCard, KpiCard, KpiGrid, LoadingState, SearchField, SectionBlock, SectionChip } from '../ui'
 
 type LendType = 'LEND' | 'RECEIVED'
 type LendTab = 'dashboard' | 'lended' | 'received'
@@ -502,7 +502,7 @@ export default function Lending({ sheetSlug: sheetSlugProp, onTabChange }: Lendi
       </div>
 
       {modalOpen && (
-        <div className="modal-bg open" onClick={closeModal}>
+        <SheetBackdrop onClose={closeModal}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-hd modal-hd--blue">
               <span className="modal-title">{editEntry ? 'Edit Entry' : 'Add Entry'}</span>
@@ -574,11 +574,11 @@ export default function Lending({ sheetSlug: sheetSlugProp, onTabChange }: Lendi
               )}
             </div>
           </div>
-        </div>
+        </SheetBackdrop>
       )}
 
       {personModalOpen && personModalName && personDetails && (
-        <div className="modal-bg open" onClick={() => setPersonModalOpen(false)}>
+        <SheetBackdrop onClose={() => setPersonModalOpen(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-hd modal-hd--blue">
               <span className="modal-title">{personModalName}</span>
@@ -647,7 +647,7 @@ export default function Lending({ sheetSlug: sheetSlugProp, onTabChange }: Lendi
               </div>
             </div>
           </div>
-        </div>
+        </SheetBackdrop>
       )}
 
       {/* The shared FAB: same size, colour and safe-area offset as Monthly's. */}

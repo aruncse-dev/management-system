@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Copy, ExternalLink, Landmark, Plus, Search } from 'lucide-react'
+import { AppWindow, Copy, ExternalLink, Landmark, Plus, Search } from 'lucide-react'
 import { api, BANK_SECRET_FIELDS, type BankSecretField, type RawBankingRow } from '../api'
 import { FormField, HoldingCard, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, openExternal } from '../ui'
 import { useVaultLock } from '../vaultLock'
 import { copyToClipboard } from '../clipboard'
 import { useVaultToast } from '../components/VaultToast'
 import { IconButton, SecretField, SecretInput, SecretRow, secretPayload, type SecretEdit } from '../components/secrets'
+import { DetailActions, DetailFooter, DetailGrid, DetailField, LinkRow, LinkSection, useOpenParam, useOpenVaultItem } from '../components/vaultLinks'
 
 type BankingFormState = {
   account_holder_name: string
@@ -64,6 +65,12 @@ function maskedAccountNo(row: RawBankingRow): string {
   return row.has_account_no ? '••••' : '-'
 }
 
+/** Card subtitle: "A/c ••1234 · CIF saved" — what the list knows, never the number. */
+function cardSubtitle(row: RawBankingRow): string {
+  const ac = row.account_no_last4 ? `A/c ••${row.account_no_last4}` : row.has_account_no ? 'A/c saved' : 'No account no.'
+  return row.has_cif ? `${ac} · CIF saved` : ac
+}
+
 function summaryText(row: RawBankingRow, accountNo: string) {
   return [
     `Account Holder Name:${row.account_holder_name || ''}`,
@@ -100,6 +107,7 @@ export function VaultBankingPage() {
   useEffect(() => { setRevealed({}); secretCache.current = {} }, [lockEpoch])
   const [deleteId, setDeleteId] = useState('')
   const [deleteConfirm, setDeleteConfirm] = useState(false)
+  const openItem = useOpenVaultItem()
 
   const load = async () => {
     setLoading(true)
@@ -116,6 +124,13 @@ export function VaultBankingPage() {
   }
 
   useEffect(() => { load() }, [])
+
+  // `/vault?open=<id>` (from search, a person or an app) opens that account.
+  useOpenParam(!loading, id => {
+    const row = rows.find(r => r.id === id)
+    if (row) setDetail(row)
+    return Boolean(row)
+  })
 
   const summary = useMemo(() => rows.length, [rows])
   const filteredRows = useMemo(() => {
@@ -319,13 +334,13 @@ export function VaultBankingPage() {
       ) : (
         <div className="ui-stack">
           {filteredRows.length === 0 ? (
-            <div className="lb">No entries</div>
+            <div className="vault-empty">{rows.length === 0 ? 'No bank accounts yet. Add one with the plus button.' : 'No accounts match.'}</div>
           ) : (
             groupedRows.map(([holder, group]) => (
-              <div key={holder} style={{ display: 'grid', gap: 6 }}>
-                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', padding: '4px 2px' }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--muted)' }}>{holder}</div>
-                  <div style={{ fontSize: 11, color: 'var(--muted)' }}>
+              <div key={holder} style={{ display: 'grid', gap: 6 }} data-group={holder}>
+                <div className="vault-group-hd">
+                  <div>{holder}</div>
+                  <div>
                     {group.length} {group.length === 1 ? 'account' : 'accounts'}
                   </div>
                 </div>
@@ -333,15 +348,14 @@ export function VaultBankingPage() {
               const app = apps.find(item => item.app_uuid === row.app_uuid)
               return (
                 <div key={row.id} style={{ display: 'grid', gap: 6 }}>
+                  {/* The holder is the group header; the card is the bank. */}
                   <HoldingCard
-                    title={row.account_holder_name || 'Untitled'}
-                    subtitle={row.bank_name || 'Bank'}
-                    leftLabel="Account No."
-                    leftValue={maskedAccountNo(row)}
-                    centerLabel=" "
-                    centerValue=" "
-                    rightLabel="IFSC"
-                    rightValue={row.ifsc || '-'}
+                    title={row.bank_name || 'Bank'}
+                    subtitle={cardSubtitle(row)}
+                    leftLabel="IFSC"
+                    leftValue={row.ifsc || '—'}
+                    rightLabel={app ? 'Login' : undefined}
+                    rightValue={app ? app.app_name || 'App' : undefined}
                     rightTop={app ? (
                       <button
                         type="button"
@@ -350,16 +364,19 @@ export function VaultBankingPage() {
                           if (app.app_link) openBankingUrl(app.app_link)
                         }}
                         style={{
-                          display: 'inline-flex',
+                          display: app.app_link ? 'inline-flex' : 'none',
                           alignItems: 'center',
                           justifyContent: 'center',
                           border: 0,
                           background: 'transparent',
                           cursor: 'pointer',
                           padding: 0,
+                          width: 44,
+                          height: 44,
+                          margin: -10,
                         }}
-                        aria-label="Open linked app"
-                        title="Open linked app"
+                        aria-label={`Open ${app.app_name || 'linked app'}`}
+                        title={`Open ${app.app_name || 'linked app'}`}
                       >
                         {app.logo ? (
                           <img src={app.logo} alt="" style={{ width: 24, height: 24, objectFit: 'contain', display: 'block' }} />
@@ -420,11 +437,11 @@ export function VaultBankingPage() {
           }
         >
           <div style={{ display: 'grid', gap: 12 }}>
-            <FormField label="Account Holder Name"><input className="form-inp" value={form.account_holder_name} onChange={e => setForm(f => ({ ...f, account_holder_name: e.target.value }))} /></FormField>
-            <FormField label="Bank Name"><input className="form-inp" value={form.bank_name} onChange={e => setForm(f => ({ ...f, bank_name: e.target.value }))} /></FormField>
-            <FormField label="App Entry">
+            <FormField label="Account Holder Name"><input className="form-inp" autoComplete="off" autoCapitalize="words" value={form.account_holder_name} onChange={e => setForm(f => ({ ...f, account_holder_name: e.target.value }))} /></FormField>
+            <FormField label="Bank Name"><input className="form-inp" autoComplete="off" autoCapitalize="words" value={form.bank_name} onChange={e => setForm(f => ({ ...f, bank_name: e.target.value }))} /></FormField>
+            <FormField label="Login app">
               <select className="form-inp" value={form.app_uuid} onChange={e => setForm(f => ({ ...f, app_uuid: e.target.value }))}>
-                <option value="">Select App</option>
+                <option value="">None</option>
                 {apps.map(app => (
                   <option key={app.app_uuid} value={app.app_uuid}>{app.app_name}</option>
                 ))}
@@ -447,72 +464,87 @@ export function VaultBankingPage() {
         </ModalShell>
       )}
 
-      {detail && (
+      {detail && (() => {
+        const loginApp = apps.find(a => a.app_uuid === detail.app_uuid)
+        const deleteButton = <button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void remove(detail.id)} disabled={saving}>{saving ? 'Deleting…' : deleteConfirm && deleteId === detail.id ? 'Confirm delete?' : 'Delete'}</button>
+        return (
         <ModalShell
-          title={[detail.bank_name, detail.account_holder_name].filter(Boolean).join(' · ') || 'Banking Details'}
+          title={[detail.bank_name, detail.account_holder_name].filter(Boolean).join(' · ') || 'Bank account'}
           onClose={closeDetail}
           error={error}
           footer={
-            <ModalActions
-              secondaryLabel="Copy"
-              primaryLabel="Edit"
-              onSecondary={() => void copySummary(detail)}
-              onPrimary={() => {
+            <DetailFooter
+              onClose={closeDetail}
+              onEdit={() => {
                 const row = detail
                 closeDetail()
                 startEdit(row)
               }}
-              leading={<button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void remove(detail.id)} disabled={saving}>{saving ? 'Deleting…' : deleteConfirm && deleteId === detail.id ? 'Confirm delete?' : 'Delete'}</button>}
+              deleteButton={deleteButton}
             />
           }
         >
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-            {([
-              ['Account Holder Name', detail.account_holder_name],
-              ['Bank Name', detail.bank_name],
-            ] as Array<[string, string]>).filter(([, v]) => (v || '').trim()).map(([label, value]) => (
-              <PlainRow key={label} label={label} value={value} />
-            ))}
-            {detail.ifsc && (
-              <PlainRow
-                label="IFSC"
-                value={detail.ifsc}
-                action={<IconButton label="Copy IFSC" onClick={() => void copyPlain('IFSC', detail.ifsc)}><Copy size={15} /></IconButton>}
-              />
+          <div style={{ display: 'grid', gap: 12 }}>
+            <DetailActions>
+              <button type="button" className="ui-kit-btn ui-kit-btn--soft" onClick={() => void copySummary(detail)}>
+                <Copy size={14} />
+                <span>Copy bank details</span>
+              </button>
+              {loginApp?.app_link ? (
+                <button type="button" className="ui-kit-btn ui-kit-btn--soft" onClick={() => openBankingUrl(loginApp.app_link || '')}>
+                  <ExternalLink size={14} />
+                  <span>Open {loginApp.app_name}</span>
+                </button>
+              ) : null}
+            </DetailActions>
+            {loginApp && (
+              <LinkSection title="Login" count={1} showCount={false}>
+                <LinkRow
+                  testId="bank-login-app"
+                  icon={loginApp.logo ? <img src={loginApp.logo} alt="" /> : <AppWindow size={18} />}
+                  title={`Login: ${loginApp.app_name || 'App'}`}
+                  sub="Username and password are saved with the app"
+                  onClick={() => openItem('app', loginApp.app_uuid)}
+                />
+              </LinkSection>
             )}
-            {BANK_SECRET_FIELDS.filter(field => hasSecret(detail, field)).map(field => (
-              <SecretRow
-                key={field}
-                label={SECRET_LABELS[field]}
-                masked={field === 'account_no' ? maskedAccountNo(detail) : '••••••••'}
-                revealed={revealed[`${detail.id}:${field}`]}
-                busy={revealBusy}
-                onReveal={() => void fetchSecret(detail, field, true)}
-                onHide={() => setRevealed(prev => {
-                  const next = { ...prev }
-                  delete next[`${detail.id}:${field}`]
-                  return next
-                })}
-                onCopy={() => void copySecret(detail, field)}
-              />
-            ))}
+            <DetailGrid>
+              {([
+                ['Account Holder Name', detail.account_holder_name],
+                ['Bank Name', detail.bank_name],
+              ] as Array<[string, string]>).filter(([, v]) => (v || '').trim()).map(([label, value]) => (
+                <DetailField key={label} label={label} value={value} />
+              ))}
+              {detail.ifsc && (
+                <DetailField
+                  label="IFSC"
+                  value={detail.ifsc}
+                  action={<IconButton label="Copy IFSC" onClick={() => void copyPlain('IFSC', detail.ifsc)}><Copy size={15} /></IconButton>}
+                />
+              )}
+              {BANK_SECRET_FIELDS.filter(field => hasSecret(detail, field)).map(field => (
+                <SecretRow
+                  key={field}
+                  label={SECRET_LABELS[field]}
+                  masked={field === 'account_no' ? maskedAccountNo(detail) : '••••••••'}
+                  revealed={revealed[`${detail.id}:${field}`]}
+                  busy={revealBusy}
+                  onReveal={() => void fetchSecret(detail, field, true)}
+                  onHide={() => setRevealed(prev => {
+                    const next = { ...prev }
+                    delete next[`${detail.id}:${field}`]
+                    return next
+                  })}
+                  onCopy={() => void copySecret(detail, field)}
+                />
+              ))}
+            </DetailGrid>
           </div>
         </ModalShell>
-      )}
+        )
+      })()}
 
       {toast.node}
-    </div>
-  )
-}
-
-function PlainRow({ label, value, action }: { label: string; value: string; action?: React.ReactNode }) {
-  return (
-    <div style={{ display: 'grid', gap: 8, alignContent: 'start', padding: 12, border: '1px solid var(--border)', borderRadius: 12, background: 'var(--card)', ...(action ? { gridColumn: '1 / -1' } : {}) }}>
-      <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>{label}</div>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <div style={{ color: 'var(--text)', fontWeight: 550, wordBreak: 'break-word', minWidth: 0 }}>{value}</div>
-        {action}
-      </div>
     </div>
   )
 }

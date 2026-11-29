@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   Baby,
+  FileText,
+  Landmark,
+  Shield,
   CircleUser,
   CircleUserRound,
   PersonStanding,
@@ -13,26 +16,34 @@ import {
 } from 'lucide-react'
 import { ApiError, api, type PersonRow } from '../api'
 import { FormField, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, TransactionCard } from '../ui'
+import { useVaultToast } from '../components/VaultToast'
+import { DetailField, DetailFooter, DetailGrid, LinkRow, LinkSection, expiryInfo, personLinks, useOpenParam, useOpenVaultItem, useVaultIndex } from '../components/vaultLinks'
+import { maskTail } from '../utils'
 
 /** Preset relations; stored value matches label. "Other" uses free-text in `relation_other`. */
 const RELATION_OPTIONS = [
   'Myself',
-  'Sister',
-  'Mother',
   'Wife',
+  'Husband',
   'Son',
+  'Daughter',
+  'Mother',
+  'Father',
+  'Sister',
+  'Brother',
+  'Grandma',
   'Nephew',
   'Mother in law',
   'Father in law',
   'Brother in law',
-  'Grandma',
   'Other',
 ] as const
 
 const RELATION_PRESET_SET = new Set<string>(RELATION_OPTIONS.filter(o => o !== 'Other'))
 
-const GENDER_OPTIONS = ['Male', 'Female'] as const
-const GENDER_PRESET_SET = new Set<string>(GENDER_OPTIONS)
+/** "Other" opens a text box; a saved value that isn't Male/Female shows there. */
+const GENDER_OPTIONS = ['Male', 'Female', 'Other'] as const
+const GENDER_PRESET_SET = new Set<string>(['Male', 'Female'])
 
 type FormState = {
   person_uuid: string
@@ -42,6 +53,7 @@ type FormState = {
   dob: string
   gender_pick: string
   gender_other: string
+  notes: string
 }
 
 const EMPTY: FormState = {
@@ -52,6 +64,7 @@ const EMPTY: FormState = {
   dob: '',
   gender_pick: '',
   gender_other: '',
+  notes: '',
 }
 
 function relationToStore(form: FormState): string {
@@ -61,7 +74,8 @@ function relationToStore(form: FormState): string {
 
 function genderToStore(form: FormState): string {
   if (form.gender_pick === 'Male' || form.gender_pick === 'Female') return form.gender_pick
-  return form.gender_other.trim()
+  if (form.gender_pick === 'Other') return form.gender_other.trim() || 'Other'
+  return ''
 }
 
 /** Normalize sheet / API DOB strings to `yyyy-mm-dd` for `<input type="date">` and age. */
@@ -133,7 +147,7 @@ function dobForForm(row: PersonRow): string {
 function genderPickFromRow(row: PersonRow): Pick<FormState, 'gender_pick' | 'gender_other'> {
   const g = (row.gender || '').trim()
   if (g && GENDER_PRESET_SET.has(g)) return { gender_pick: g, gender_other: '' }
-  if (g) return { gender_pick: '', gender_other: g }
+  if (g) return { gender_pick: 'Other', gender_other: g === 'Other' ? '' : g }
   return { gender_pick: '', gender_other: '' }
 }
 
@@ -232,6 +246,7 @@ function toForm(row: PersonRow): FormState {
     dob: dobForForm(row),
     gender_pick: g.gender_pick,
     gender_other: g.gender_other,
+    notes: row.notes || '',
   }
   if (rel && RELATION_PRESET_SET.has(rel)) {
     return { ...base, relation_pick: rel, relation_other: '' }
@@ -253,6 +268,11 @@ export default function VaultPersonsPage() {
   const [deleteConfirm, setDeleteConfirm] = useState(false)
   /** Set when the person still has documents/policies: deleting is blocked and this explains why. */
   const [deleteBlocked, setDeleteBlocked] = useState('')
+  /** The person hub: read-only sheet with everything that points at them. */
+  const [detail, setDetail] = useState<PersonRow | null>(null)
+  const toast = useVaultToast()
+  const openItem = useOpenVaultItem()
+  const { index, loading: indexLoading } = useVaultIndex(Boolean(detail))
 
   const load = async () => {
     setLoading(true)
@@ -268,10 +288,39 @@ export default function VaultPersonsPage() {
 
   useEffect(() => { void load() }, [])
 
+  useOpenParam(!loading, id => {
+    const row = rows.find(r => r.person_uuid === id)
+    if (row) openDetail(row)
+    return Boolean(row)
+  })
+
+  const openDetail = (row: PersonRow) => {
+    setDetail(row)
+    setError('')
+    setDeleteConfirm(false)
+    setDeleteBlocked('')
+  }
+
+  const closeDetail = () => {
+    setDetail(null)
+    setError('')
+    setDeleteConfirm(false)
+    setDeleteBlocked('')
+  }
+
+  const startEdit = (row: PersonRow) => {
+    setDetail(null)
+    setMode('edit')
+    setForm(toForm(row))
+    setError('')
+    setDeleteConfirm(false)
+    setDeleteBlocked('')
+  }
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return rows
-    return rows.filter(r => [r.name, r.relation].join(' ').toLowerCase().includes(q))
+    return rows.filter(r => [r.name, r.relation, r.notes].join(' ').toLowerCase().includes(q))
   }, [rows, search])
 
   const closeForm = () => {
@@ -289,7 +338,7 @@ export default function VaultPersonsPage() {
       return
     }
     if (form.relation_pick === 'Other' && !form.relation_other.trim()) {
-      setError('Enter a relation or choose a preset')
+      setError('Type the relation (e.g. Cousin), or pick one from the list')
       return
     }
     const relation = relationToStore(form)
@@ -298,14 +347,13 @@ export default function VaultPersonsPage() {
     setError('')
     try {
       if (mode === 'edit' && form.person_uuid) {
-        const prevNotes = rows.find(r => r.person_uuid === form.person_uuid)?.notes ?? ''
         await api.updatePerson({
           person_uuid: form.person_uuid,
           name: form.name.trim(),
           relation,
           dob: form.dob.trim(),
           gender,
-          notes: String(prevNotes).trim(),
+          notes: form.notes.trim(),
         })
       } else {
         await api.addPerson({
@@ -313,7 +361,7 @@ export default function VaultPersonsPage() {
           relation,
           dob: form.dob.trim(),
           gender,
-          notes: '',
+          notes: form.notes.trim(),
         })
       }
       await load()
@@ -325,14 +373,19 @@ export default function VaultPersonsPage() {
     }
   }
 
+  /** Whose delete is being asked about: the open edit form, else the open detail sheet. */
+  const deleteTarget = mode === 'edit' ? form.person_uuid : detail?.person_uuid || ''
+
   const confirmDeletePerson = async () => {
-    if (mode !== 'edit' || !form.person_uuid) return
+    if (!deleteTarget) return
     setSaving(true)
     setError('')
     try {
-      await api.deletePerson(form.person_uuid)
+      await api.deletePerson(deleteTarget)
       await load()
       closeForm()
+      closeDetail()
+      toast.show('Person deleted')
     } catch (e) {
       // The server refuses (409 person_in_use) if something was linked since the check.
       if (e instanceof ApiError && e.code === 'person_in_use') setDeleteBlocked(e.message)
@@ -349,12 +402,12 @@ export default function VaultPersonsPage() {
    * and 1 policy — remove or reassign them first"); nothing is cascaded.
    */
   const requestDelete = async () => {
-    if (mode !== 'edit' || !form.person_uuid) return
+    if (!deleteTarget) return
     if (!deleteConfirm) {
       setSaving(true)
       setError('')
       try {
-        const check = await api.checkDeletePerson(form.person_uuid)
+        const check = await api.checkDeletePerson(deleteTarget)
         if (check.in_use) {
           setDeleteBlocked(check.message)
           return
@@ -372,6 +425,12 @@ export default function VaultPersonsPage() {
 
   const dobUseNativeDate = form.dob === '' || isYyyyMmDd(form.dob)
 
+  const deleteButton = (
+    <button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void requestDelete()} disabled={saving || Boolean(deleteBlocked)}>
+      {saving ? (deleteConfirm ? 'Deleting…' : 'Checking…') : deleteBlocked ? "Can't delete" : deleteConfirm ? 'Confirm delete?' : 'Delete'}
+    </button>
+  )
+
   return (
     <div className="ui-kit-page-shell monthly-subpage" style={{ paddingTop: 0 }}>
       <SectionBlock title="Persons" icon={<Users size={16} />} right={<SectionChip>{rows.length}</SectionChip>}>
@@ -385,9 +444,9 @@ export default function VaultPersonsPage() {
           />
           {error && !mode && <div className="settings-alert">⚠ {error}</div>}
           {loading ? (
-            <div className="muted" style={{ fontSize: 13 }}>Loading…</div>
+            <div className="ui-kit-loading ui-kit-loading--page">Loading…</div>
           ) : filtered.length === 0 ? (
-            <div className="muted" style={{ fontSize: 13 }}>{rows.length === 0 ? 'No persons yet.' : 'No persons match.'}</div>
+            <div className="vault-empty">{rows.length === 0 ? 'No persons yet. Add one with the plus button.' : 'No persons match.'}</div>
           ) : (
             <div className="txn-cards">
               {filtered.map(r => {
@@ -408,7 +467,7 @@ export default function VaultPersonsPage() {
                     dateLabel="DOB"
                     tone={tone}
                     icon={personHeadIcon(r.gender, cat)}
-                    onClick={() => { setMode('edit'); setForm(toForm(r)); setError(''); setDeleteConfirm(false); setDeleteBlocked('') }}
+                    onClick={() => openDetail(r)}
                   />
                 )
               })}
@@ -450,16 +509,12 @@ export default function VaultPersonsPage() {
               primaryLabel={mode === 'add' ? 'Add' : 'Save'}
               onSecondary={closeForm}
               onPrimary={() => void save()}
-              leading={mode === 'edit' ? (
-                <button type="button" className="ui-kit-btn ui-kit-btn--solid btn-red" onClick={() => void requestDelete()} disabled={saving || Boolean(deleteBlocked)}>
-                  {saving ? (deleteConfirm ? 'Deleting…' : 'Checking…') : deleteBlocked ? "Can't delete" : deleteConfirm ? 'Confirm delete?' : 'Delete'}
-                </button>
-              ) : null}
+              leading={mode === 'edit' ? deleteButton : null}
               disabled={saving}
             />
           }
         >
-          <form onSubmit={(e: FormEvent) => { e.preventDefault(); void save() }} style={{ display: 'grid', gap: 12 }}>
+          <form noValidate onSubmit={(e: FormEvent) => { e.preventDefault(); void save() }} style={{ display: 'grid', gap: 12 }}>
             <FormField label="Name">
               <input className="form-inp" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} required />
             </FormField>
@@ -489,22 +544,17 @@ export default function VaultPersonsPage() {
                 />
               </FormField>
             )}
-            <FormField label="Date of birth">
-              {dobUseNativeDate ? (
-                <input
-                  type="date"
-                  className="form-inp"
-                  value={isYyyyMmDd(form.dob) ? form.dob : ''}
-                  onChange={e => setForm(f => ({ ...f, dob: e.target.value }))}
-                />
-              ) : (
-                <input
-                  className="form-inp"
-                  value={form.dob}
-                  onChange={e => setForm(f => ({ ...f, dob: e.target.value }))}
-                  placeholder="Legacy format — edit to YYYY-MM-DD for calendar"
-                />
-              )}
+            <FormField
+              label="Date of birth"
+              hint={dobUseNativeDate ? undefined : `Saved as “${form.dob}”. Pick the date to replace it.`}
+            >
+              {/* A date saved in an old text form is kept as it is until a date is picked. */}
+              <input
+                type="date"
+                className="form-inp"
+                value={isYyyyMmDd(form.dob) ? form.dob : ''}
+                onChange={e => setForm(f => ({ ...f, dob: e.target.value }))}
+              />
             </FormField>
             <FormField label="Gender">
               <select
@@ -513,7 +563,7 @@ export default function VaultPersonsPage() {
                 onChange={e => setForm(f => ({
                   ...f,
                   gender_pick: e.target.value,
-                  gender_other: e.target.value ? '' : f.gender_other,
+                  gender_other: e.target.value === 'Other' ? f.gender_other : '',
                 }))}
               >
                 <option value="">Select…</option>
@@ -522,20 +572,97 @@ export default function VaultPersonsPage() {
                 ))}
               </select>
             </FormField>
-            {form.gender_other.trim() !== '' && form.gender_pick === '' && (
-              <FormField label="Gender (custom, from sheet)">
+            {form.gender_pick === 'Other' && (
+              <FormField label="Describe (optional)">
                 <input
                   className="form-inp"
                   value={form.gender_other}
                   onChange={e => setForm(f => ({ ...f, gender_other: e.target.value }))}
-                  placeholder="Edit or clear, or choose Male/Female above"
                 />
               </FormField>
             )}
+            <FormField label="Notes">
+              <textarea className="form-inp" rows={3} value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
+            </FormField>
             <Spacer size={4} />
           </form>
         </ModalShell>
       )}
+
+      {detail && (() => {
+        const iso = dobForDateInput(detail.dob || '')
+        const age = iso ? ageFromIsoYmd(iso) : null
+        const links = personLinks(detail, index)
+        const nothingLinked = !indexLoading && !links.documents.length && !links.holds.length && !links.covered.length && !links.nominee.length && !links.banks.length
+        const policyRow = (p: (typeof links.holds)[number], why: string) => (
+          <LinkRow
+            key={`${why}-${p.id}`}
+            testId={`person-policy-${p.id}`}
+            icon={<Shield size={18} />}
+            title={p.plan_name || 'Policy'}
+            sub={[p.insurer, p.policy_number].filter(Boolean).join(' · ')}
+            onClick={() => openItem('policy', p.id)}
+          />
+        )
+        return (
+          <ModalShell
+            title={detail.name || 'Person'}
+            onClose={closeDetail}
+            error={error || deleteBlocked}
+            footer={<DetailFooter onClose={closeDetail} onEdit={() => startEdit(detail)} deleteButton={deleteButton} />}
+          >
+            <div style={{ display: 'grid', gap: 14 }}>
+              <DetailGrid>
+                {detail.relation ? <DetailField label="Relation" value={detail.relation} /> : null}
+                {detail.dob ? (
+                  <DetailField label="Date of birth" value={iso ? `${formatDobDisplay(iso)}${age !== null ? ` · ${Math.max(0, age)} yrs` : ''}` : detail.dob} />
+                ) : null}
+                {detail.gender ? <DetailField label="Gender" value={detail.gender} /> : null}
+                {detail.notes ? <DetailField label="Notes" value={detail.notes} wide /> : null}
+              </DetailGrid>
+              {indexLoading ? <div className="ui-kit-loading">Loading linked records…</div> : null}
+              <LinkSection title="Documents" count={links.documents.length}>
+                {links.documents.map(d => {
+                  const exp = expiryInfo(d.expiry)
+                  return (
+                    <LinkRow
+                      key={d.doc_uuid}
+                      testId={`person-doc-${d.doc_uuid}`}
+                      icon={<FileText size={18} />}
+                      title={d.doc_type || 'Document'}
+                      sub={[maskTail(d.doc_number), exp?.label].filter(Boolean).join(' · ')}
+                      onClick={() => openItem('document', d.doc_uuid)}
+                    />
+                  )
+                })}
+              </LinkSection>
+              <LinkSection title="Policy holder of" count={links.holds.length}>
+                {links.holds.map(p => policyRow(p, 'holds'))}
+              </LinkSection>
+              <LinkSection title="Covered by" count={links.covered.length}>
+                {links.covered.map(p => policyRow(p, 'covered'))}
+              </LinkSection>
+              <LinkSection title="Nominee on" count={links.nominee.length}>
+                {links.nominee.map(p => policyRow(p, 'nominee'))}
+              </LinkSection>
+              <LinkSection title="Bank accounts" count={links.banks.length}>
+                {links.banks.map(b => (
+                  <LinkRow
+                    key={b.id}
+                    testId={`person-bank-${b.id}`}
+                    icon={<Landmark size={18} />}
+                    title={b.bank_name || 'Bank'}
+                    sub={b.account_no_last4 ? `A/c ••${b.account_no_last4}` : 'Holder name matches'}
+                    onClick={() => openItem('bank', b.id)}
+                  />
+                ))}
+              </LinkSection>
+              {nothingLinked ? <div className="vault-empty" style={{ padding: 8 }}>No documents, policies or bank accounts linked yet.</div> : null}
+            </div>
+          </ModalShell>
+        )
+      })()}
+      {toast.node}
     </div>
   )
 }

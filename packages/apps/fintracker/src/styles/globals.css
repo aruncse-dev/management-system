@@ -2499,3 +2499,10 @@ button.reminder-line:active { background: var(--navy-lt); }
 /* Gold rate age, under the value. */
 .gold-rate-age { font-size: 12px; color: var(--muted); }
 .gold-rate-stale { color: var(--amber); font-weight: 600; }
+
+/* "Coming up": vault ID document expiries — a date row, no amount. */
+.reminder-line--doc { grid-template-columns: auto 1fr auto; }
+/* A money row followed by document rows is not the last line: keep its divider. */
+.reminders > .reminder-line:has(~ .reminder-line--doc) { border-bottom: 1px solid var(--border); }
+.reminder-line--doc > svg { color: var(--muted); }
+.reminder-line--doc.is-late > svg { color: var(--rm); }

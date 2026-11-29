@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
+import { SheetBackdrop } from './sheetHistory'
 
 export function ConfirmDialog({
   open,
@@ -21,24 +22,11 @@ export function ConfirmDialog({
   onConfirm: () => void | Promise<void>
   onCancel: () => void
 }) {
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onCancel])
-
   if (!open) return null
 
   return (
-    <div
-      className="modal-bg open"
-      onClick={onCancel}
-      role="presentation"
-      style={{ alignItems: 'center', padding: '24px 16px' }}
-    >
+    // Back, Escape and a backdrop tap all cancel.
+    <SheetBackdrop onClose={onCancel} dirty={false} role="presentation" style={{ alignItems: 'center', padding: '24px 16px' }}>
       <div
         className="card"
         onClick={e => e.stopPropagation()}
@@ -94,6 +82,6 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </SheetBackdrop>
   )
 }

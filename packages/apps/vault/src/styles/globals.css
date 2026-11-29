@@ -1996,3 +1996,43 @@ html { font-optical-sizing: none; font-variation-settings: 'opsz' 14; }
 
 /* Bold steps sit one notch lighter than before (Nov 2026). */
 b, strong, th { font-weight: 600; }
+
+/* Cross-links inside detail sheets (person hub, bank ↔ app, search results):
+   one row per linked record, a 48px tap target, chevron on the right. */
+.vault-link-row {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  min-height: 48px; padding: 8px 12px; text-align: left;
+  background: transparent; border: 0; border-bottom: 1px solid var(--border);
+  color: var(--text); cursor: pointer; font: inherit;
+}
+.vault-link-row:last-child { border-bottom: 0; }
+.vault-link-row:active { background: var(--navy-lt, rgba(var(--accent-rgb), .08)); }
+.vault-link-row-icon { display: inline-flex; color: var(--navy); flex-shrink: 0; }
+.vault-link-row-icon img { width: 20px; height: 20px; object-fit: contain; display: block; }
+.vault-link-row-body { display: grid; min-width: 0; flex: 1; gap: 1px; }
+.vault-link-row-title { font-size: 14px; font-weight: 580; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-link-row-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-link-row-chev { color: var(--muted); flex-shrink: 0; }
+
+/* Icon + label buttons at the top of a detail sheet. */
+.vault-detail-actions .ui-kit-btn { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Group header above a run of cards (holder, person, category). */
+.vault-group-hd { display: flex; align-items: baseline; justify-content: space-between; padding: 4px 2px; }
+.vault-group-hd > :first-child { font-size: 12px; font-weight: 600; color: var(--muted); }
+.vault-group-hd > :last-child { font-size: 11px; color: var(--muted); }
+
+/* Empty list text, one style on every vault page. */
+.vault-empty { padding: 18px 14px; color: var(--muted); font-size: 13px; font-weight: 550; text-align: center; }
+
+/* App tiles: a long name wraps to two lines, then ellipsis. */
+.vault-app-tile-name {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  font-size: 13px; font-weight: 620; color: var(--text); line-height: 1.25; text-align: center; word-break: break-word;
+}
+.vault-app-tile-hint { font-size: 11px; color: var(--muted); font-weight: 550; line-height: 1.2; display: flex; gap: 4px; justify-content: center; align-items: center; flex-wrap: wrap; }
+.vault-badge {
+  display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px;
+  font-size: 10px; font-weight: 650; color: var(--navy); background: rgba(var(--accent-rgb), .08);
+  border: 1px solid rgba(var(--accent-rgb), .18);
+}

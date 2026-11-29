@@ -8,7 +8,7 @@ import { BUDGET_GLOBAL_MONTH_KEY, MNS } from '../config'
 import { api } from '../api'
 import { BudgetMonthRangeFields } from '../components/BudgetMonthRangeFields'
 import { CatIcon } from '../ui'
-import { InfoCallout, KpiCard, KpiGrid, SearchField, SectionBlock, SectionChip, UiCard } from '../ui'
+import { SheetBackdrop, InfoCallout, KpiCard, KpiGrid, SearchField, SectionBlock, SectionChip, UiCard } from '../ui'
 
 interface Props { showStatus: (msg: string) => void; onCategoryClick: (cat: string) => void }
 
@@ -237,7 +237,7 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
       {listed.length > 0 && !filtered.length && <div className="lb">No matching categories.</div>}
 
       {/* Modal */}
-      <div className={`modal-bg ${modal.mode ? 'open' : ''}`} onClick={closeModal}>
+      <SheetBackdrop open={Boolean(modal.mode)} onClose={closeModal}>
         <div className="modal" onClick={e => e.stopPropagation()}>
           {modal.mode === 'delete' ? (
             <>
@@ -313,7 +313,7 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
             </>
           )}
         </div>
-      </div>
+      </SheetBackdrop>
 
       {/* Category Transaction Bottom Sheet */}
       {catSheet && (() => {
@@ -321,7 +321,7 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
         const sheetSpent = cm[catSheet] || 0
         const sheetOver = sheetSpent > sheetBudg
         return (
-        <div className={`modal-bg ${catSheet ? 'open' : ''}`} onClick={() => setCatSheet(null)} style={{position:'fixed',inset:0,zIndex:1000}}>
+        <SheetBackdrop open={Boolean(catSheet)} onClose={() => setCatSheet(null)} style={{position:'fixed',inset:0,zIndex:1000}}>
           <div className="sheet-panel" onClick={e => e.stopPropagation()}>
             <div className="sheet-hd modal-hd--blue">
               <h3 className="sheet-title">{catSheet}</h3>
@@ -367,7 +367,7 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
               )}
             </div>
           </div>
-        </div>
+        </SheetBackdrop>
         );
       })()}
     </div>

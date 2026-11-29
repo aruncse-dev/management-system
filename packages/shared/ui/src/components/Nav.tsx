@@ -12,6 +12,7 @@ import {
   Wallet,
 } from 'lucide-react'
 import React from 'react'
+import { runAfterSheetsClose, useSheetHistory } from './sheetHistory'
 import { DynamicLucide } from './DynamicLucide'
 
 export type ModuleId =
@@ -163,6 +164,14 @@ export default function Nav({
   const iconSrc = getAppAssetUrl(area, getAppIconAsset(area))
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
+  // Android Back closes the drawer / logout prompt instead of leaving the page.
+  useSheetHistory(drawerOpen, () => setDrawerOpen(false))
+  useSheetHistory(logoutConfirmOpen && Boolean(onLogout), () => setLogoutConfirmOpen(false))
+  /** Close the drawer and navigate once its Back entry is gone, so Back from the new page returns here. */
+  const navThen = (fn: () => void) => {
+    setDrawerOpen(false)
+    runAfterSheetsClose(fn)
+  }
   /** Path-based org menu: always use this layout when `onNavigatePath` is set (empty sections ⇒ minimal drawer). */
   const useOrgPathMenu = Boolean(onNavigatePath)
   const dynamicMenuForDrawer = useMemo(() => {
@@ -197,7 +206,7 @@ export default function Nav({
             type="button"
             className={`nav-drawer-item${pathDrawerActive(activeAsPath, m.path) ? ' active' : ''}`}
             onClick={() => {
-              onNavigatePath?.(m.path)
+              navThen(() => onNavigatePath?.(m.path))
               setDrawerOpen(false)
             }}
           >
@@ -231,7 +240,7 @@ export default function Nav({
             type="button"
             className={`nav-drawer-item${navItemActive(module, m) ? ' active' : ''}`}
             onClick={() => {
-              onModule(m.id)
+              navThen(() => onModule(m.id))
               setDrawerOpen(false)
             }}
           >
@@ -281,7 +290,7 @@ export default function Nav({
                 type="button"
                 className={`nav-drawer-item${module === 'settings' ? ' active' : ''}`}
                 onClick={() => {
-                  onModule('settings')
+                  navThen(() => onModule('settings'))
                   setDrawerOpen(false)
                 }}
               >
@@ -325,7 +334,7 @@ export default function Nav({
                       className={`nav-drawer-item${module === 'lending' && lendingSheet === sub.id ? ' active' : ''}`}
                       onClick={() => {
                         onLendingSheet(sub.id)
-                        onModule('lending', sub.id)
+                        navThen(() => onModule('lending', sub.id))
                         setDrawerOpen(false)
                       }}
                     >
@@ -341,7 +350,7 @@ export default function Nav({
                   type="button"
                   className={`nav-drawer-item${navItemActive(module, m) ? ' active' : ''}`}
                   onClick={() => {
-                    onModule(m.id)
+                    navThen(() => onModule(m.id))
                     setDrawerOpen(false)
                   }}
                 >
@@ -358,7 +367,7 @@ export default function Nav({
                 type="button"
                 className={`nav-drawer-item${module === 'settings' ? ' active' : ''}`}
                 onClick={() => {
-                  onModule('settings')
+                  navThen(() => onModule('settings'))
                   setDrawerOpen(false)
                 }}
               >

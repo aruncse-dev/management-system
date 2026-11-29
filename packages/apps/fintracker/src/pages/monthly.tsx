@@ -4,7 +4,7 @@ import { useRouter } from 'next/router'
 import { useStore } from '../store'
 import { api, ApiError } from '../api'
 import type { Transaction } from '../types'
-import { BottomNav, TransactionModal } from '../ui'
+import { SheetBackdrop, BottomNav, TransactionModal } from '../ui'
 import Dashboard from './dashboard'
 import Transactions from './transactions'
 import Budget from './budget'
@@ -749,7 +749,7 @@ export default function Monthly() {
       )}
 
       {budgetAddOpen && (
-        <div className="modal-bg open" onClick={closeBudgetAdd}>
+        <SheetBackdrop onClose={closeBudgetAdd}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-hd modal-hd--blue">
               <span className="modal-title">Add Budget</span>
@@ -788,7 +788,7 @@ export default function Monthly() {
               </button>
             </div>
           </div>
-        </div>
+        </SheetBackdrop>
       )}
 
       {modalOpen && (
@@ -832,7 +832,7 @@ export default function Monthly() {
       )}
 
       {monthPickOpen && (
-        <div className="modal-bg open" onClick={() => setMonthPickOpen(false)}>
+        <SheetBackdrop onClose={() => setMonthPickOpen(false)}>
           <div className="modal" role="dialog" aria-modal="true" aria-label="Choose a month" onClick={e => e.stopPropagation()}>
             <div className="modal-hd modal-hd--blue">
               <span className="modal-title">Choose a month</span>
@@ -859,7 +859,7 @@ export default function Monthly() {
               </div>
             </div>
           </div>
-        </div>
+        </SheetBackdrop>
       )}
 
       {snackbar && (

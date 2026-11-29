@@ -34,6 +34,7 @@ import { AccountKindPills, kindsPresent } from '../components/AccountKindPills';
 import { ExportDataCard } from '../components/ExportDataCard';
 import {
   LoadingState,
+  SheetBackdrop,
   SectionBlock,
   SectionChip,
   FormField,
@@ -1295,7 +1296,7 @@ export default function Settings() {
       </div>
 
       {moneyModalOpen && (
-        <div className="modal-bg open" onClick={closeMoneyModal}>
+        <SheetBackdrop onClose={closeMoneyModal}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-hd modal-hd--blue">
               <span className="modal-title">
@@ -1503,11 +1504,11 @@ export default function Settings() {
               </div>
             </form>
           </div>
-        </div>
+        </SheetBackdrop>
       )}
 
       {grModalOpen && (
-        <div className="modal-bg open" onClick={closeGrModal}>
+        <SheetBackdrop onClose={closeGrModal}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-hd modal-hd--blue">
               <span className="modal-title">
@@ -1576,7 +1577,7 @@ export default function Settings() {
               </div>
             </form>
           </div>
-        </div>
+        </SheetBackdrop>
       )}
     </div>
   );
