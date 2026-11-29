@@ -74,6 +74,12 @@ interface Props {
   refOptions?: readonly TransactionRefOption[]
   /** Modules that accept a new name from the link field (e.g. lending books). */
   refNewOptions?: readonly TransactionRefNewOption[]
+  /**
+   * Id for a new row, made by the caller (a UUID). Sent with every Add from
+   * this form, so tapping Add again after a timeout is the same row on the
+   * server rather than a second copy. Ignored when editing.
+   */
+  newRowId?: string
 }
 
 /** Local-time today. `toISOString()` is UTC and reads as yesterday until 05:30 IST. */
@@ -176,6 +182,7 @@ export default function TransactionModal({
   amountPlaceholder = '0',
   refOptions = [],
   refNewOptions = [],
+  newRowId,
 }: Props) {
   const isEdit = Boolean(row?.id)
   const defaultMode = paymentModeOptions[0] ?? 'Cash'
@@ -263,7 +270,7 @@ export default function TransactionModal({
     }
     try {
       if (isEdit && row?.id) await api.updateRow({ ...p, id: row.id })
-      else await api.addRow(p)
+      else await api.addRow(newRowId ? { ...p, id: newRowId } : p)
       onSaved({ date: p.date })
     } catch (e) {
       showStatus('⚠ ' + (e instanceof Error ? e.message : 'Save failed'))

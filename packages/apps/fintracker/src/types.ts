@@ -53,6 +53,11 @@ export interface AppState {
   month: string
   year: string
   rows: Transaction[]
+  /**
+   * Ids of quick-add rows shown before the server confirmed them. A reload
+   * keeps these (they may not be in its response yet); editing waits for them.
+   */
+  pendingIds: string[]
   budget: Budget
   openingBal: OpeningBal
   months: MonthRef[]

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { localIsoDate } from '@fintracker-vault/utils'
 import {
   ArrowDownRight,
@@ -29,7 +29,7 @@ import {
   UiCard,
 } from '../ui'
 import { api, type DashboardSummary } from '../api'
-import { readSnapshot, writeSnapshot } from '../lib/snapshotCache'
+import { readSnapshotEntry, writeSnapshot } from '../lib/snapshotCache'
 import { buildReminders } from '../lib/reminders'
 import { forecastCycle } from '../lib/forecast'
 import { RemindersCard } from '../components/RemindersCard'
@@ -52,6 +52,32 @@ function daysBetween(startIso: string, endIso: string): number {
   const b = new Date(endIso + 'T00:00:00').getTime()
   if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return 0
   return Math.round((b - a) / DAY_MS) + 1
+}
+
+/**
+ * A device copy of the summary with its countdowns re-counted from today.
+ * `daysLeft` was computed when the copy was made, so a two-day-old copy would
+ * otherwise say "tomorrow" for something due today.
+ */
+function rebaseSummary(s: DashboardSummary, todayIso: string): DashboardSummary {
+  const today = new Date(todayIso + 'T00:00:00').getTime()
+  return {
+    ...s,
+    committed: {
+      ...s.committed,
+      upcomingRenewals: s.committed.upcomingRenewals.map((r) => {
+        const due = new Date(r.dueDate + 'T00:00:00').getTime()
+        return Number.isFinite(due) ? { ...r, daysLeft: Math.round((due - today) / DAY_MS) } : r
+      }),
+    },
+  }
+}
+
+/** "14:05" today, "28 Nov, 14:05" otherwise. */
+function snapshotTime(at: number): string {
+  const d = new Date(at)
+  const time = d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+  return localIsoDate(d) === localIsoDate() ? time : `${d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}, ${time}`
 }
 
 /** `2026-09` → `Sep`, for chart axis labels. */
@@ -102,25 +128,49 @@ export default function Dashboard({ onCategoryClick }: Props) {
    * snapshot can be days old, so reminders and notifications wait for a fresh one.
    */
   const [summaryFresh, setSummaryFresh] = useState(false)
+  /** When the summary on screen was fetched (the snapshot's time until a fresh one lands). */
+  const [summaryAt, setSummaryAt] = useState<number | null>(null)
+  /**
+   * The refresh failed. Then the snapshot is all there is: it is shown with a
+   * notice saying how old it is, and reminders render from it rather than
+   * vanishing — a renewal due tomorrow is still due tomorrow offline.
+   */
+  const [summaryFailed, setSummaryFailed] = useState(false)
+  const [summaryAttempt, setSummaryAttempt] = useState(0)
+  const [summaryLoading, setSummaryLoading] = useState(false)
+  const lastSummaryAttempt = useRef(summaryAttempt)
   useEffect(() => {
     let cancelled = false
+    // A new cycle starts clean; a Retry keeps the notice up until it succeeds.
+    if (lastSummaryAttempt.current === summaryAttempt) setSummaryFailed(false)
+    lastSummaryAttempt.current = summaryAttempt
     const snapKey = `summary:${month}-${year}`
     // Last copy at once; the fresh summary replaces it when it lands.
-    setSummary(readSnapshot<DashboardSummary>(snapKey))
+    const snap = readSnapshotEntry<DashboardSummary>(snapKey)
+    setSummary(snap?.data ?? null)
+    setSummaryAt(snap?.at ?? null)
     setSummaryFresh(false)
+    setSummaryLoading(true)
     void api
       .getDashboardSummary(month, year, TREND_MONTHS)
       .then((d) => {
         if (cancelled) return
         setSummary(d)
+        setSummaryAt(Date.now())
         setSummaryFresh(true)
+        setSummaryFailed(false)
         writeSnapshot(snapKey, d)
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled) setSummaryFailed(true)
+      })
+      .finally(() => {
+        if (!cancelled) setSummaryLoading(false)
+      })
     return () => {
       cancelled = true
     }
-  }, [month, year])
+  }, [month, year, summaryAttempt])
 
   const viewKey = useMemo(() => {
     try {
@@ -176,9 +226,16 @@ export default function Dashboard({ onCategoryClick }: Props) {
     return { charged, active, sources }
   }, [rows, creditCardNames, informalCreditNames])
 
+  /** What due-date features may use: a fresh summary, or the snapshot once a refresh has failed. */
+  const dueSummary = useMemo(() => {
+    if (!summary) return null
+    if (summaryFresh) return summary
+    return summaryFailed ? rebaseSummary(summary, localIsoDate()) : null
+  }, [summary, summaryFresh, summaryFailed])
+
   const reminders = useMemo(
-    () => buildReminders(summaryFresh ? summary : null, [...creditCardNames, ...informalCreditNames]),
-    [summary, summaryFresh, creditCardNames, informalCreditNames],
+    () => buildReminders(dueSummary, [...creditCardNames, ...informalCreditNames]),
+    [dueSummary, creditCardNames, informalCreditNames],
   )
 
   if (state.loading) return <div className="pg"><LoadingState /></div>
@@ -290,7 +347,7 @@ export default function Dashboard({ onCategoryClick }: Props) {
             totalDays,
             categories: allCategories.filter((c) => c.hasCap).map(({ name, spent, cap }) => ({ name, spent, cap })),
             avgIncome: summary?.income.avgIncome ?? 0,
-            duesBeforeCycleEnd: (summaryFresh ? summary?.committed.upcomingRenewals ?? [] : [])
+            duesBeforeCycleEnd: (dueSummary?.committed.upcomingRenewals ?? [])
               .filter((r) => r.daysLeft >= 0 && r.dueDate <= cycle.end)
               .reduce((t, r) => t + r.amount, 0),
           },
@@ -300,6 +357,28 @@ export default function Dashboard({ onCategoryClick }: Props) {
 
   return (
     <div className="pg dashboard-page ui-kit-page-shell monthly-subpage">
+      {summaryFailed && (
+        <div
+          className="alert a-warn"
+          role="status"
+          data-testid="summary-offline"
+          style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
+        >
+          <span style={{ flex: '1 1 180px' }}>
+            {summaryAt
+              ? `Couldn't refresh — showing data from ${snapshotTime(summaryAt)}`
+              : "Couldn't load the latest summary — check your connection."}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm btn-cancel"
+            disabled={summaryLoading}
+            onClick={() => setSummaryAttempt((n) => n + 1)}
+          >
+            {summaryLoading ? 'Retrying…' : 'Retry'}
+          </button>
+        </div>
+      )}
       {/* 1 — The cycle's cash flow. */}
       <SectionBlock
         title="This cycle"

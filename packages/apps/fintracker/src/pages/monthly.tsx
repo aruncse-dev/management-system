@@ -18,8 +18,29 @@ import { useMoneyFormatting } from '../hooks/useFormatMoney'
 import { LENDING_NEW_REF_OPTIONS, useTransactionRefOptions } from '../hooks/useTransactionRefOptions'
 import { useKeyboardInset } from '../hooks/useKeyboardInset'
 import { readSnapshot, writeSnapshot } from '../lib/snapshotCache'
+import { newClientId } from '@fintracker-vault/utils'
 
 type TabId = 'dash' | 'txns' | 'bud'
+
+/**
+ * A quick-add entry whose save failed. Kept with the exact payload (and so
+ * the exact id) that was sent, so Retry is the same row on the server: if the
+ * first attempt did land after all, the retry is a no-op rather than a copy.
+ */
+type FailedDraft = {
+  id: string
+  payload: Record<string, unknown>
+  row: Transaction
+  error: string
+  at: number
+}
+
+/**
+ * Device copy of failed drafts, so closing the app does not lose them. Goes
+ * through the snapshot store: scoped to the org, and cleared on sign-out like
+ * every other device copy of this account's figures.
+ */
+const FAILED_DRAFTS_SNAP = 'quickadd:failed'
 
 const TAB_Q: Record<TabId, string> = { dash: 'dash', txns: 'txns', bud: 'bud' }
 
@@ -53,6 +74,15 @@ export default function Monthly() {
   const keyboardInset = useKeyboardInset(quickOpen)
   /** Forces TransactionModal to remount; duplicated rows all share id ''. */
   const [modalNonce, setModalNonce] = useState(0)
+  /**
+   * Id the open form uses if it adds a row. One per opening, so tapping Add
+   * again after a timeout re-sends the same row instead of making a second.
+   */
+  const [modalNewId, setModalNewId] = useState('')
+  /** The failed quick-add entry being fixed in the form, if any. */
+  const [modalDraftId, setModalDraftId] = useState<string | null>(null)
+  const [failedDrafts, setFailedDrafts] = useState<FailedDraft[]>([])
+  const draftsLoaded = useRef(false)
   const [editRow, setEditRow] = useState<typeof state.rows[0] | null>(null)
   const [snackbar, setSnackbar] = useState<{ msg: string; variant: 'success' | 'error' | 'info' } | null>(null)
   const snackbarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -254,6 +284,94 @@ export default function Monthly() {
     }
   }, [budgetEndMonth, budgetName, budgetStartMonth, budgetVal, closeBudgetAdd, dispatch, showStatus, state.month, state.year])
 
+  /** Open the full form: `row` with an id edits it, otherwise it is a new row. */
+  const openForm = useCallback((row: Transaction | null, opts: { draftId?: string } = {}) => {
+    setEditRow(row)
+    setModalDraftId(opts.draftId ?? null)
+    setModalNewId(opts.draftId ?? newClientId())
+    setModalOpen(true)
+    setModalNonce(n => n + 1)
+  }, [])
+
+  // Failed drafts survive a reload or a closed app: read once, then mirror
+  // every change back to the device.
+  useEffect(() => {
+    const saved = readSnapshot<FailedDraft[]>(FAILED_DRAFTS_SNAP)
+    if (Array.isArray(saved) && saved.length) {
+      setFailedDrafts(cur => {
+        const have = new Set(cur.map(d => d.id))
+        return [...cur, ...saved.filter(d => d && typeof d.id === 'string' && !have.has(d.id))]
+      })
+    }
+    draftsLoaded.current = true
+  }, [])
+  useEffect(() => {
+    if (draftsLoaded.current) writeSnapshot(FAILED_DRAFTS_SNAP, failedDrafts)
+  }, [failedDrafts])
+
+  const keepDraft = useCallback((d: FailedDraft) => {
+    setFailedDrafts(cur => [...cur.filter(x => x.id !== d.id), d])
+  }, [])
+  const dropDraft = useCallback((id: string) => {
+    setFailedDrafts(cur => (cur.some(x => x.id === id) ? cur.filter(x => x.id !== id) : cur))
+  }, [])
+
+  /**
+   * Save one quick-add entry (or retry a failed one) optimistically.
+   *
+   * On failure the entry is kept here, in this page's state and on the
+   * device, rather than in the quick-add box: the box may already be closed,
+   * and the entry must outlive it.
+   */
+  const saveQuick = useCallback(
+    async (payload: Record<string, unknown>, row: Transaction) => {
+      // Show it now if it belongs to the cycle on screen; a row dated
+      // into another cycle is only announced, as before.
+      let here = false
+      try {
+        const c = cycleMonthYearForDate(isoDate(row.date), state.fintracker)
+        here = c.month === state.month && c.year === state.year
+      } catch {
+        /* unparseable date: let the server decide */
+      }
+      if (here) dispatch({ type: 'ADD_ROW', payload: row })
+      savingCount.current += 1
+      try {
+        const id = await api.addRow(payload)
+        if (here) dispatch({ type: 'CONFIRM_ROW', payload: { from: row.id, to: id } })
+        dropDraft(row.id)
+        showStatus(savedStatus(row.date))
+      } catch (e) {
+        if (here) dispatch({ type: 'REMOVE_ROW', payload: row.id })
+        const msg = e instanceof Error ? e.message : 'Save failed'
+        keepDraft({ id: row.id, payload, row, error: msg, at: Date.now() })
+        showStatus(`⚠ ${msg} — entry kept: Retry, Edit or Discard it above the list`)
+        throw e
+      } finally {
+        savingCount.current -= 1
+      }
+      // Reconcile quietly (server-side mirrors, other devices) once the
+      // last entry in a burst has landed. Rows still pending survive it.
+      if (savingCount.current === 0) void loadMonth(state.month, state.year, { quiet: true })
+    },
+    [dispatch, dropDraft, keepDraft, loadMonth, savedStatus, showStatus, state.fintracker, state.month, state.year],
+  )
+
+  /** Drafts being retried right now, so a double tap does not send twice. */
+  const [retrying, setRetrying] = useState<string[]>([])
+  const retryDraft = useCallback(
+    (d: FailedDraft) => {
+      if (retrying.includes(d.id)) return
+      setRetrying(r => [...r, d.id])
+      void saveQuick(d.payload, d.row)
+        .catch(() => {
+          /* kept again by saveQuick, with the new error */
+        })
+        .finally(() => setRetrying(r => r.filter(x => x !== d.id)))
+    },
+    [retrying, saveQuick],
+  )
+
   return (
     <div className="monthly-wrap">
       {/* Month nav sub-header */}
@@ -270,6 +388,48 @@ export default function Monthly() {
 
       <BottomNav tab={tab} onTab={goTab} />
 
+      {failedDrafts.length > 0 && (
+        <div className="alert a-warn" role="alert" style={{ margin: '8px 12px 0' }}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>
+            {failedDrafts.length === 1 ? '1 entry was not saved' : `${failedDrafts.length} entries were not saved`}
+          </div>
+          {failedDrafts.map(d => {
+            const busy = retrying.includes(d.id)
+            return (
+              <div
+                key={d.id}
+                data-failed-draft={d.id}
+                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '6px 0', borderTop: '1px solid #FDE68A' }}
+              >
+                <div style={{ flex: '1 1 160px', minWidth: 0 }}>
+                  <div style={{ fontWeight: 500 }}>
+                    {money.format(d.row.a)} · {d.row.desc || d.row.c} · {d.row.c} · {d.row.m} · {d.row.date}
+                  </div>
+                  <div style={{ fontSize: 12, opacity: 0.85 }}>{d.error}</div>
+                </div>
+                <button type="button" className="btn btn-sm btn-green" disabled={busy} onClick={() => retryDraft(d)}>
+                  {busy ? 'Saving…' : 'Retry'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-cancel"
+                  disabled={busy}
+                  onClick={() => openForm({ ...d.row, id: '' }, { draftId: d.id })}
+                >
+                  Edit
+                </button>
+                <button type="button" className="btn btn-sm btn-cancel" disabled={busy} onClick={() => dropDraft(d.id)}>
+                  Discard
+                </button>
+              </div>
+            )
+          })}
+          <div style={{ fontSize: 12, opacity: 0.85, marginTop: 4 }}>
+            If a save timed out it may have reached the server anyway — Retry never adds it twice.
+          </div>
+        </div>
+      )}
+
       <main>
         {tab === 'dash' && (
           <Dashboard
@@ -279,11 +439,11 @@ export default function Monthly() {
         {tab === 'txns' && (
           <Transactions
             onEdit={r => {
-              // Still saving: there is no server id to edit yet.
-              if (r.id.startsWith('pending-')) return
-              setEditRow(r); setModalOpen(true); setModalNonce(n => n + 1)
+              // Still saving: the server may not have it yet.
+              if (state.pendingIds.includes(r.id)) return
+              openForm(r)
             }}
-            onDuplicate={r => { setEditRow(duplicateOf(r)); setModalOpen(true); setModalNonce(n => n + 1) }}
+            onDuplicate={r => openForm(duplicateOf(r))}
           />
         )}
         {tab === 'bud'  && <Budget showStatus={showStatus} onCategoryClick={cat => { dispatch({ type:'SET_CAT_FILTER', payload:cat }); goTab('txns') }} />}
@@ -303,40 +463,12 @@ export default function Monthly() {
             categories={expenseCategoryOptions}
             incomeCategories={incomeCategoryOptions}
             modes={paymentModeOptions}
-            showStatus={showStatus}
             initialText={quickPrefill}
             onClose={() => { setQuickOpen(false); setQuickPrefill('') }}
-            onSubmit={async (payload, row) => {
-              // Show it now if it belongs to the cycle on screen; a row dated
-              // into another cycle is only announced, as before.
-              let here = false
-              try {
-                const c = cycleMonthYearForDate(isoDate(row.date), state.fintracker)
-                here = c.month === state.month && c.year === state.year
-              } catch {
-                /* unparseable date: let the server decide */
-              }
-              if (here) dispatch({ type: 'ADD_ROW', payload: row })
-              savingCount.current += 1
-              try {
-                const id = await api.addRow(payload)
-                if (here) dispatch({ type: 'REPLACE_ROW_ID', payload: { from: row.id, to: id } })
-                showStatus(savedStatus(row.date))
-              } catch (e) {
-                if (here) dispatch({ type: 'REMOVE_ROW', payload: row.id })
-                throw e
-              } finally {
-                savingCount.current -= 1
-              }
-              // Reconcile quietly (server-side mirrors, other devices) once the
-              // last entry in a burst has landed.
-              if (savingCount.current === 0) void loadMonth(state.month, state.year, { quiet: true })
-            }}
+            onSubmit={saveQuick}
             onExpand={draft => {
               setQuickOpen(false)
-              setEditRow(draft)
-              setModalOpen(true)
-              setModalNonce(n => n + 1)
+              openForm(draft)
             }}
           />
         </div>
@@ -366,9 +498,7 @@ export default function Monthly() {
               setBudgetAddOpen(true)
               return
             }
-            setEditRow(null)
-            setModalOpen(true)
-            setModalNonce(n => n + 1)
+            openForm(null)
           }}
           title={tab === 'bud' ? 'Add budget' : 'Add transaction'}
           aria-label={tab === 'bud' ? 'Add budget' : 'Add transaction'}
@@ -435,9 +565,12 @@ export default function Monthly() {
           amountPlaceholder={money.zeroPlaceholder}
           refOptions={refOptions}
           refNewOptions={LENDING_NEW_REF_OPTIONS}
+          newRowId={modalNewId}
           onClose={() => setModalOpen(false)}
           onSaved={async (saved) => {
             setModalOpen(false)
+            // A failed quick-add entry fixed in the form is now saved.
+            if (modalDraftId) dropDraft(modalDraftId)
             await loadMonth(state.month, state.year, { quiet: true })
             showStatus(savedStatus(saved?.date))
           }}
