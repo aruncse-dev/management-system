@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { ChevronLeft, ChevronRight, Plus, X as XIcon, Zap } from 'lucide-react'
 import { useRouter } from 'next/router'
 import { useStore } from '../store'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import type { Transaction } from '../types'
 import { BottomNav, TransactionModal } from '../ui'
 import Dashboard from './dashboard'
@@ -11,14 +11,16 @@ import Budget from './budget'
 import { MNS } from '../config'
 import { BudgetMonthRangeFields } from '../components/BudgetMonthRangeFields'
 import { QuickAddBar } from '../components/QuickAddBar'
-import { expenseCategoriesWithBudget, incomeCategoriesWithBudget, isoDate, monthYearApiKey } from '../utils'
+import { currentMonthYear, expenseCategoriesWithBudget, incomeCategoriesWithBudget, isoDate, monthYearApiKey } from '../utils'
 import { useFintrackerModes } from '../context/FintrackerModesContext'
-import { cycleMonthYearForDate, cycleSubtitle } from '../expenseCycle'
+import { budgetAppliesToLabelMonth, cycleMonthYearForDate, cycleSubtitle } from '../expenseCycle'
 import { useMoneyFormatting } from '../hooks/useFormatMoney'
 import { LENDING_NEW_REF_OPTIONS, useTransactionRefOptions } from '../hooks/useTransactionRefOptions'
 import { useKeyboardInset } from '../hooks/useKeyboardInset'
 import { readSnapshot, writeSnapshot } from '../lib/snapshotCache'
-import { newClientId } from '@fintracker-vault/utils'
+import { newClientId, parseAmountShorthand } from '@fintracker-vault/utils'
+import { frequentCombos, lastCategory, readModeMemory, rememberMode, suggestModeFor } from '../lib/quickSuggest'
+import type { DueItem } from '../lib/reminders'
 
 type TabId = 'dash' | 'txns' | 'bud'
 
@@ -50,6 +52,30 @@ const TAB_Q: Record<TabId, string> = { dash: 'dash', txns: 'txns', bud: 'bud' }
  * `Transaction.date` is `DD-MMM-YY`, not ISO — writing ISO here made the modal's
  * parser fail and silently fall back to today, which looked right by accident.
  */
+/** `DD-MMM-YY` for today, local time. */
+function todayGas(): string {
+  const d = new Date()
+  return `${String(d.getDate()).padStart(2, '0')}-${MNS[d.getMonth()]}-${String(d.getFullYear()).slice(2)}`
+}
+
+/** The cycle before `month year`. */
+function prevCycle(month: string, year: string): { month: string; year: string } {
+  const i = MNS.indexOf(month as typeof MNS[number])
+  return i <= 0 ? { month: MNS[11], year: String(parseInt(year, 10) - 1) } : { month: MNS[i - 1], year }
+}
+
+/** How long a toast with an Undo stays up. */
+const UNDO_TOAST_MS = 6000
+
+type Snack = {
+  msg: string
+  variant: 'success' | 'error' | 'info'
+  /** One action, e.g. Undo. */
+  action?: { label: string; run: () => void }
+  /** Distinguishes two toasts with the same text, so the timer restarts. */
+  key: number
+}
+
 function duplicateOf(row: Transaction): Transaction {
   const d = new Date()
   const today = `${String(d.getDate()).padStart(2, '0')}-${MNS[d.getMonth()]}-${String(d.getFullYear()).slice(2)}`
@@ -84,7 +110,9 @@ export default function Monthly() {
   const [failedDrafts, setFailedDrafts] = useState<FailedDraft[]>([])
   const draftsLoaded = useRef(false)
   const [editRow, setEditRow] = useState<typeof state.rows[0] | null>(null)
-  const [snackbar, setSnackbar] = useState<{ msg: string; variant: 'success' | 'error' | 'info' } | null>(null)
+  const [snackbar, setSnackbar] = useState<Snack | null>(null)
+  /** Month picker sheet, opened by tapping the month name on the current cycle. */
+  const [monthPickOpen, setMonthPickOpen] = useState(false)
   const snackbarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [budgetAddOpen, setBudgetAddOpen] = useState(false)
   const [budgetName, setBudgetName] = useState('')
@@ -147,18 +175,28 @@ export default function Monthly() {
   /** Quick-add saves in flight; the reconciling reload waits for the last one. */
   const savingCount = useRef(0)
 
-  const showStatus = useCallback((msg: string) => {
+  /**
+   * One toast at a time: a new one replaces whatever is showing, Undo and all.
+   * A toast with an action stays up longer, long enough to reach the button.
+   */
+  const showStatus = useCallback((msg: string, action?: Snack['action']) => {
     if (snackbarTimerRef.current) clearTimeout(snackbarTimerRef.current)
     const variant: 'success' | 'error' | 'info' = msg.includes('✓')
       ? 'success'
       : msg.includes('⚠')
         ? 'error'
         : 'info'
-    setSnackbar({ msg, variant })
+    setSnackbar(cur => ({ msg, variant, action, key: (cur?.key ?? 0) + 1 }))
     snackbarTimerRef.current = setTimeout(() => {
       setSnackbar(null)
       snackbarTimerRef.current = null
-    }, 3200)
+    }, action ? UNDO_TOAST_MS : 3200)
+  }, [])
+  const showPlainStatus = useCallback((msg: string) => showStatus(msg), [showStatus])
+  const dismissStatus = useCallback(() => {
+    if (snackbarTimerRef.current) clearTimeout(snackbarTimerRef.current)
+    snackbarTimerRef.current = null
+    setSnackbar(null)
   }, [])
 
   useEffect(() => {
@@ -235,17 +273,70 @@ export default function Monthly() {
    * row simply never appears in the open list and looks lost.
    */
   const savedStatus = useCallback(
-    (dateUi?: string) => {
-      if (!dateUi) return '✓ Saved'
+    (dateUi?: string, what = '') => {
+      const head = what ? `✓ Saved ${what}` : '✓ Saved'
+      if (!dateUi) return head
       try {
         const { month, year } = cycleMonthYearForDate(isoDate(dateUi), state.fintracker)
-        if (month === state.month && year === state.year) return '✓ Saved'
-        return `✓ Saved to ${month} ${year} (${cycleSubtitle(month, year, state.fintracker)})`
+        if (month === state.month && year === state.year) return head
+        return `${head} to ${month} ${year} (${cycleSubtitle(month, year, state.fintracker)})`
       } catch {
-        return '✓ Saved'
+        return head
       }
     },
     [state.fintracker, state.month, state.year],
+  )
+
+  /** The cycle's budget lines that apply, by name (the dashboard reads them the same way). */
+  const budgetCaps = useMemo(() => {
+    let key = ''
+    try {
+      key = monthYearApiKey(state.month, state.year)
+    } catch {
+      /* keep every line */
+    }
+    const caps = new Map<string, number>()
+    for (const b of state.budget) {
+      if (!b.name.trim() || !(b.amount > 0)) continue
+      if (key && !budgetAppliesToLabelMonth(b, key)) continue
+      caps.set(b.name, b.amount)
+    }
+    return caps
+  }, [state.budget, state.month, state.year])
+
+  /**
+   * "Groceries: ₹800 left of ₹5,000" (or "over by ₹X") after a save into the
+   * cycle on screen, when that category has a budget. `rows` must already
+   * include the saved row.
+   */
+  const budgetNote = useCallback(
+    (category: string, rows: readonly Transaction[]): string => {
+      const cap = budgetCaps.get(category)
+      if (!cap) return ''
+      const spent = rows.filter(r => r.t === 'Expense' && r.c === category).reduce((t, r) => t + r.a, 0)
+      const left = cap - spent
+      return left >= 0
+        ? `${category}: ${money.format(left)} left of ${money.format(cap)}`
+        : `${category}: over by ${money.format(-left)} of ${money.format(cap)}`
+    },
+    [budgetCaps, money],
+  )
+
+  /** Rows the latest state holds, for callbacks that run after an await. */
+  const rowsRef = useRef(state.rows)
+  rowsRef.current = state.rows
+
+  /** Frequent entries for the quick-add chips: this cycle plus the last one's device copy. */
+  const combos = useMemo(() => {
+    const p = prevCycle(state.month, state.year)
+    const prev = readSnapshot<Transaction[]>(`rows:${p.month}-${p.year}`) ?? []
+    return frequentCombos([...state.rows, ...(Array.isArray(prev) ? prev : [])])
+  }, [state.rows, state.month, state.year])
+
+  /** The account to default to for a category (last used with it, else last used, else first). */
+  const suggestMode = useCallback(
+    (category: string) => suggestModeFor(category, rowsRef.current, paymentModeOptions, readModeMemory()),
+    [paymentModeOptions],
   )
 
   const budgetMonthOptions = useMemo(() => {
@@ -293,6 +384,63 @@ export default function Monthly() {
     setModalNonce(n => n + 1)
   }, [])
 
+  /**
+   * "Coming up" row → the form, filled in: the amount, the name as the
+   * description, Expense, and the subscription / policy as the link. The
+   * category and account come from the last payment linked to the same thing,
+   * when there is one.
+   */
+  const openReminder = useCallback(
+    (item: DueItem) => {
+      const prior = item.id
+        ? state.rows.find(r => r.refKind === item.kind && r.refId === item.id)
+        : undefined
+      const cats = expenseCategoryOptions
+      const category =
+        prior?.c && cats.includes(prior.c)
+          ? prior.c
+          : item.kind === 'insurance' && cats.includes('Insurance')
+            ? 'Insurance'
+            : ''
+      const pm = item.paymentMethod.trim().toLowerCase()
+      const named = paymentModeOptions.find(m => m.trim().toLowerCase() === pm)
+      const mode = prior?.m && paymentModeOptions.includes(prior.m) ? prior.m : named ?? suggestMode(category)
+      openForm({
+        id: '',
+        date: todayGas(),
+        desc: item.name,
+        a: item.amount,
+        c: category,
+        t: 'Expense',
+        m: mode,
+        notes: '',
+        ...(item.id ? { refKind: item.kind, refId: item.id } : {}),
+      })
+    },
+    [expenseCategoryOptions, openForm, paymentModeOptions, state.rows, suggestMode],
+  )
+
+  // ---- Month header: jump to the current cycle, or pick one --------------
+  const current = useMemo(() => currentMonthYear(state.fintracker), [state.fintracker])
+  const onCurrent = current.month === state.month && current.year === state.year
+  const pickableMonths = useMemo(() => {
+    const out: Array<{ month: string; year: string }> = []
+    let c: { month: string; year: string } = { month: current.month, year: current.year }
+    for (let i = 0; i < 24; i++) {
+      out.push(c)
+      c = prevCycle(c.month, c.year)
+    }
+    return out
+  }, [current.month, current.year])
+  const goMonth = useCallback(
+    (m: { month: string; year: string }) => {
+      setMonthPickOpen(false)
+      if (m.month === state.month && m.year === state.year) return
+      dispatch({ type: 'SET_MONTH', payload: m })
+    },
+    [dispatch, state.month, state.year],
+  )
+
   // Failed drafts survive a reload or a closed app: read once, then mirror
   // every change back to the device.
   useEffect(() => {
@@ -315,6 +463,60 @@ export default function Monthly() {
   const dropDraft = useCallback((id: string) => {
     setFailedDrafts(cur => (cur.some(x => x.id === id) ? cur.filter(x => x.id !== id) : cur))
   }, [])
+
+  /** Undo an add: delete that row (by its id) and refresh. */
+  const undoAdd = useCallback(
+    async (row: Transaction) => {
+      dismissStatus()
+      dispatch({ type: 'REMOVE_ROW', payload: row.id })
+      try {
+        await api.deleteRow(state.month, state.year, row.id)
+        showStatus(`Removed ${money.format(row.a)} ${row.desc || row.c}`)
+      } catch (e) {
+        showStatus('⚠ Undo failed — ' + (e instanceof Error ? e.message : 'try again'))
+      }
+      void loadMonth(state.month, state.year, { quiet: true })
+    },
+    [dismissStatus, dispatch, loadMonth, money, showStatus, state.month, state.year],
+  )
+
+  /**
+   * Undo a delete: put the row back with the same fields — and the same id,
+   * so a link or a mirror keyed on it comes back as it was. If the id cannot
+   * be reused (the server refuses it), it comes back under a new one.
+   */
+  const undoDelete = useCallback(
+    async (row: Transaction) => {
+      dismissStatus()
+      const payload: Record<string, unknown> = {
+        month: state.month,
+        year: state.year,
+        date: row.date,
+        desc: row.desc,
+        a: row.a,
+        c: row.t === 'Transfer' ? row.c || 'Transfer' : row.c,
+        t: row.t,
+        m: row.m,
+        notes: row.notes ?? '',
+        ...(row.t === 'Transfer' && row.transferTo ? { transferTo: row.transferTo } : {}),
+        refKind: row.refKind ?? '',
+        refId: row.refId ?? '',
+      }
+      try {
+        try {
+          await api.addRow({ ...payload, id: row.id })
+        } catch (e) {
+          if (!(e instanceof ApiError) || e.status !== 409) throw e
+          await api.addRow(payload)
+        }
+        showStatus(`✓ Restored ${money.format(row.a)} ${row.desc || row.c}`)
+      } catch (e) {
+        showStatus('⚠ Undo failed — ' + (e instanceof Error ? e.message : 'try again'))
+      }
+      void loadMonth(state.month, state.year, { quiet: true })
+    },
+    [dismissStatus, loadMonth, money, showStatus, state.month, state.year],
+  )
 
   /**
    * Save one quick-add entry (or retry a failed one) optimistically.
@@ -340,7 +542,16 @@ export default function Monthly() {
         const id = await api.addRow(payload)
         if (here) dispatch({ type: 'CONFIRM_ROW', payload: { from: row.id, to: id } })
         dropDraft(row.id)
-        showStatus(savedStatus(row.date))
+        rememberMode(row.c, row.m)
+        const rowsNow = here
+          ? [...rowsRef.current.filter(r => r.id !== row.id && r.id !== id), { ...row, id }]
+          : []
+        const note = here && row.t === 'Expense' ? budgetNote(row.c, rowsNow) : ''
+        const what = `${money.format(row.a)} ${row.desc || row.c}`
+        showStatus(`${savedStatus(row.date, what)}${note ? ` · ${note}` : ''}`, {
+          label: 'Undo',
+          run: () => void undoAdd({ ...row, id }),
+        })
       } catch (e) {
         if (here) dispatch({ type: 'REMOVE_ROW', payload: row.id })
         const msg = e instanceof Error ? e.message : 'Save failed'
@@ -354,7 +565,7 @@ export default function Monthly() {
       // last entry in a burst has landed. Rows still pending survive it.
       if (savingCount.current === 0) void loadMonth(state.month, state.year, { quiet: true })
     },
-    [dispatch, dropDraft, keepDraft, loadMonth, savedStatus, showStatus, state.fintracker, state.month, state.year],
+    [budgetNote, dispatch, dropDraft, keepDraft, loadMonth, money, savedStatus, showStatus, state.fintracker, state.month, state.year, undoAdd],
   )
 
   /** Drafts being retried right now, so a double tap does not send twice. */
@@ -377,12 +588,22 @@ export default function Monthly() {
       {/* Month nav sub-header */}
       <nav className="nav-sub">
         <div className="nav-month" style={{ flex: 1, justifyContent: 'center' }}>
-          <button className="nav-arrow" onClick={() => changeMonth(-1)}><ChevronLeft size={16} /></button>
-          <div className="nav-ml">
+          <button type="button" className="nav-arrow" onClick={() => changeMonth(-1)} aria-label="Previous month"><ChevronLeft size={16} /></button>
+          {/* Off the current cycle, one tap brings you back; on it, the same
+              tap opens a picker for any of the last two years. */}
+          <button
+            type="button"
+            className="nav-ml nav-ml-btn"
+            onClick={() => (onCurrent ? setMonthPickOpen(true) : goMonth(current))}
+            aria-label={onCurrent ? `${state.month} ${state.year} — choose a month` : `Back to ${current.month} ${current.year}`}
+            data-testid="month-name"
+          >
             {state.month} {state.year}
-            <div style={{ fontSize: 9, opacity: .65, fontWeight: 400 }}>{cycleSubtitle(state.month, state.year, state.fintracker)}</div>
-          </div>
-          <button className="nav-arrow" onClick={() => changeMonth(1)}><ChevronRight size={16} /></button>
+            <div style={{ fontSize: 9, opacity: .65, fontWeight: 400 }}>
+              {onCurrent ? cycleSubtitle(state.month, state.year, state.fintracker) : `Tap for ${current.month} ${current.year}`}
+            </div>
+          </button>
+          <button type="button" className="nav-arrow" onClick={() => changeMonth(1)} aria-label="Next month"><ChevronRight size={16} /></button>
         </div>
       </nav>
 
@@ -436,6 +657,12 @@ export default function Monthly() {
         {tab === 'dash' && (
           <Dashboard
             onCategoryClick={cat => { dispatch({ type: 'SET_CAT_FILTER', payload: cat }); goTab('txns') }}
+            onTypeClick={type => {
+              dispatch({ type: 'SET_SEARCH', payload: '' })
+              dispatch({ type: 'SET_FILTER', payload: type })
+              goTab('txns')
+            }}
+            onReminderClick={openReminder}
           />
         )}
         {tab === 'txns' && (
@@ -466,6 +693,8 @@ export default function Monthly() {
             incomeCategories={incomeCategoryOptions}
             modes={paymentModeOptions}
             initialText={quickPrefill}
+            combos={combos}
+            suggestMode={suggestMode}
             onClose={() => { setQuickOpen(false); setQuickPrefill('') }}
             onSubmit={saveQuick}
             onExpand={draft => {
@@ -515,7 +744,7 @@ export default function Monthly() {
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-hd modal-hd--blue">
               <span className="modal-title">Add Budget</span>
-              <button className="modal-close" onClick={closeBudgetAdd}><XIcon size={16} /></button>
+              <button className="modal-close" aria-label="Close" onClick={closeBudgetAdd}><XIcon size={16} /></button>
             </div>
             <div className="modal-body">
               <div>
@@ -568,21 +797,76 @@ export default function Monthly() {
           refOptions={refOptions}
           refNewOptions={LENDING_NEW_REF_OPTIONS}
           newRowId={modalNewId}
+          defaultCategory={lastCategory(state.rows, expenseCategoryOptions)}
+          suggestMode={suggestMode}
+          parseAmount={parseAmountShorthand}
           onClose={() => setModalOpen(false)}
           onSaved={async (saved) => {
             setModalOpen(false)
+            const deleted = !saved && editRow?.id ? editRow : null
+            if (deleted) dispatch({ type: 'REMOVE_ROW', payload: deleted.id })
             // A failed quick-add entry fixed in the form is now saved.
             if (modalDraftId) dropDraft(modalDraftId)
+            if (saved?.c !== undefined && saved.m) rememberMode(saved.c, saved.m)
             await loadMonth(state.month, state.year, { quiet: true })
-            showStatus(savedStatus(saved?.date))
+            if (deleted) {
+              showStatus(`Deleted ${money.format(deleted.a)} ${deleted.desc || deleted.c}`, {
+                label: 'Undo',
+                run: () => void undoDelete(deleted),
+              })
+            } else {
+              showStatus(savedStatus(saved?.date))
+            }
           }}
-          showStatus={showStatus}
+          showStatus={showPlainStatus}
         />
       )}
 
+      {monthPickOpen && (
+        <div className="modal-bg open" onClick={() => setMonthPickOpen(false)}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="Choose a month" onClick={e => e.stopPropagation()}>
+            <div className="modal-hd modal-hd--blue">
+              <span className="modal-title">Choose a month</span>
+              <button type="button" className="modal-close" aria-label="Close" onClick={() => setMonthPickOpen(false)}>
+                <XIcon size={18} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="month-pick-grid">
+                {pickableMonths.map(m => {
+                  const active = m.month === state.month && m.year === state.year
+                  return (
+                    <button
+                      key={`${m.month}-${m.year}`}
+                      type="button"
+                      className={`month-pick-btn${active ? ' active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => goMonth(m)}
+                    >
+                      {m.month} {m.year}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {snackbar && (
-        <div className="fintracker-snackbar" role="status" aria-live="polite" data-variant={snackbar.variant}>
-          {snackbar.msg}
+        <div
+          key={snackbar.key}
+          className={`fintracker-snackbar${snackbar.action ? ' fintracker-snackbar--action' : ''}`}
+          role="status"
+          aria-live="polite"
+          data-variant={snackbar.variant}
+        >
+          <span className="snack-msg">{snackbar.msg}</span>
+          {snackbar.action && (
+            <button type="button" className="snack-undo" onClick={snackbar.action.run}>
+              {snackbar.action.label}
+            </button>
+          )}
         </div>
       )}
     </div>
