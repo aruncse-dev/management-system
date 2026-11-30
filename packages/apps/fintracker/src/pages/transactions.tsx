@@ -9,6 +9,7 @@ import { useFintrackerModes } from '../context/FintrackerModesContext'
 import { transactionRefHref, transactionRefKindLabel } from '../hooks/useTransactionRefOptions'
 import { MNS, TXN_PAGE } from '../config'
 import { api, type SearchTxnRow } from '../api'
+import { idAddedAt } from '@fintracker-vault/utils'
 import {
   FilterPills,
   ListStack,
@@ -136,9 +137,12 @@ export default function Transactions({ onEdit, onDuplicate }: Props) {
       if (list) list.push(r)
       else buckets.set(r.monthYear, [r])
     }
+    // Within a cycle: newest date first, then most recently added (see `idAddedAt`).
+    const byDateThenAdded = (a: SearchTxnRow, b: SearchTxnRow) =>
+      dateKey(b.date) - dateKey(a.date) || idAddedAt(b.id) - idAddedAt(a.id)
     return [...buckets.entries()]
       .sort((a, b) => b[0].localeCompare(a[0]))
-      .map(([key, items]) => ({ key, items }))
+      .map(([key, items]) => ({ key, items: [...items].sort(byDateThenAdded) }))
   }, [found])
 
   /** What is hiding rows right now, in words, for the empty state. */

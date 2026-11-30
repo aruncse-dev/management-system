@@ -60,23 +60,38 @@ export function isUuid(v: unknown): v is string {
 }
 
 /**
- * A random v4 UUID made on the device.
+ * A time-ordered UUID (version 7) made on the device or the server.
  *
- * Lets the client name a new row before it is saved, so a retried save is the
- * same row rather than a second copy. `crypto.randomUUID` only exists in
- * secure contexts (https, localhost); a dev server opened over plain http on
- * the LAN falls back to `getRandomValues`, which is available everywhere.
+ * The first 48 bits are the creation time in milliseconds, so the id doubles
+ * as "when this row was added": transactions on the same date list newest
+ * first without a created-at column. The rest is random, so ids stay unique
+ * and unguessable. It also lets the client name a new row before it is saved,
+ * so a retried save is the same row rather than a second copy.
  */
-export function newClientId(): string {
+export function newClientId(now: number = Date.now()): string {
   const c = (globalThis as { crypto?: Crypto }).crypto;
-  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
   const b = new Uint8Array(16);
   if (c && typeof c.getRandomValues === 'function') c.getRandomValues(b);
   else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
-  b[6] = (b[6] & 0x0f) | 0x40;
+  let t = Math.max(0, Math.floor(now));
+  for (let i = 5; i >= 0; i--) {
+    b[i] = t % 256;
+    t = Math.floor(t / 256);
+  }
+  b[6] = (b[6] & 0x0f) | 0x70;
   b[8] = (b[8] & 0x3f) | 0x80;
   const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/**
+ * When a row was added, read from its id: the millisecond timestamp of a
+ * version-7 UUID (see `newClientId`), or 0 for older ids (random v4 or legacy
+ * formats), which carry no time.
+ */
+export function idAddedAt(id: unknown): number {
+  if (typeof id !== 'string' || !UUID_RE.test(id) || id[14] !== '7') return 0;
+  return parseInt(id.slice(0, 8) + id.slice(9, 13), 16) || 0;
 }
 
 export function currentMonthYear(): { month: string; year: string } {
