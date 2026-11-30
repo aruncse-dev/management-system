@@ -7,6 +7,16 @@ import { loadInitDataDeduped } from '../api';
 import { DEFAULT_FINTRACKER_PREFS } from '../expenseCycle';
 import type { InitData } from '../api';
 import { readSnapshot, writeSnapshot } from '../lib/snapshotCache';
+import { idAddedAt } from '@fintracker-vault/utils';
+
+/**
+ * Newest date first; within a date, the most recently added first. New rows
+ * carry their add time in a version-7 id (`newClientId`); older rows have no
+ * add time (0) and keep their existing order below the new ones (sort is stable).
+ */
+function byDateThenAdded(a: Transaction & { _k?: number }, b: Transaction & { _k?: number }): number {
+  return (b._k || 0) - (a._k || 0) || idAddedAt(b.id) - idAddedAt(a.id);
+}
 
 const BUDGET_LS_KEY = 'ft_fintracker_budget_v1';
 
@@ -83,13 +93,13 @@ function reducer(state: AppState, action: Action): AppState {
       const pending = new Set(state.pendingIds);
       const saving = state.rows.filter(r => pending.has(r.id) && !fresh.has(r.id));
       const rows = [...saving, ...action.payload.map(r => ({ ...r, _k: dateKey(r.date) }))];
-      return { ...state, rows: rows.sort((a,b) => (b._k||0)-(a._k||0)) };
+      return { ...state, rows: rows.sort(byDateThenAdded) };
     }
     case 'ADD_ROW': {
       const r = { ...action.payload, _k: dateKey(action.payload.date) };
       return {
         ...state,
-        rows: [r, ...state.rows.filter(x => x.id !== r.id)].sort((a, b) => (b._k || 0) - (a._k || 0)),
+        rows: [r, ...state.rows.filter(x => x.id !== r.id)].sort(byDateThenAdded),
         pendingIds: [...state.pendingIds.filter(id => id !== r.id), r.id],
       };
     }

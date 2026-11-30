@@ -49,7 +49,7 @@ import {
   getExpiringDocuments,
   type CycleRange,
 } from '@fintracker-vault/db'
-import { buildCycleRanges, closeAllWithin, planPayoff, DEFAULT_USD_TO_INR, BILLING_CYCLES, parseBillingCycle, moneyAmount, reqText, strictIsoDate, isUuid } from '@fintracker-vault/utils'
+import { buildCycleRanges, closeAllWithin, planPayoff, DEFAULT_USD_TO_INR, BILLING_CYCLES, parseBillingCycle, moneyAmount, reqText, strictIsoDate, isUuid, newClientId } from '@fintracker-vault/utils'
 import { normalizeLendingSheetSlug } from './lendingSheetSlug'
 import {
   loadSavingsAccountLookup,
@@ -1647,7 +1647,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
           .select()
           .from(transactions)
           .where(and(whereOrgFilter(transactions, budgetScope), eq(transactions.monthYear, my)))
-          .orderBy(desc(transactions.date))
+          .orderBy(desc(transactions.date), desc(transactions.id))
         return ok(res, rows.map(rowFromDb), traceId)
       }
 
@@ -1673,7 +1673,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
           .select()
           .from(transactions)
           .where(and(whereOrgFilter(transactions, budgetScope), match))
-          .orderBy(desc(transactions.date))
+          .orderBy(desc(transactions.date), desc(transactions.id))
           .limit(SEARCH_LIMIT)
         return ok(
           res,
@@ -3195,8 +3195,9 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
         const { iso, amount: amt, type: typeStr, category, mode } = input.value
         // The client names the row (a UUID made on the device) so that a save
         // retried after a timeout or a 500 is the same row, not a second copy.
-        // Anything that is not a UUID is ignored and the server names it.
-        const id = isUuid(body.id) ? body.id.toLowerCase() : crypto.randomUUID()
+        // Anything that is not a UUID is ignored and the server names it, with
+        // the same time-ordered id the client would have made.
+        const id = isUuid(body.id) ? body.id.toLowerCase() : newClientId()
         // The cycle label comes from the date, not from the month the client was
         // viewing: with a custom anchor, "today" can already belong to next
         // month's cycle, and filing it under the open view hid it from the
