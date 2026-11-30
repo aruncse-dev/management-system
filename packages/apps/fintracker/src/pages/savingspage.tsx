@@ -1,14 +1,14 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
-import { localIsoDate } from '@fintracker-vault/utils'
-import { Plus, LayoutDashboard, List, BarChart3, Wallet, Search, ArrowUpRight, ArrowDownRight, Repeat2, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { idAddedAt, indiaToday, localIsoDate } from '@fintracker-vault/utils'
+import { Plus, LayoutDashboard, List, BarChart3, Wallet, Search, ArrowUpRight, ArrowDownRight, Repeat2, ChevronLeft, ChevronRight, CalendarDays } from 'lucide-react'
 import { api, RawSavingsRow, type AccountRow } from '../api'
-import { CATEGORIES, THEME_COLORS, accountKindMeta } from '../config'
-import { AccountKindPills, AccountKindTotals, kindsPresent, totalByKind } from '../components/AccountKindPills'
+import { ACCOUNT_KINDS, CATEGORIES, THEME_COLORS, accountKindMeta } from '../config'
+import { AccountKindPills, kindsPresent } from '../components/AccountKindPills'
 import { mergeCategoriesWithBudgetNames } from '../utils'
 import { isMirroredRow, MIRRORED_ROW_BADGE, MIRRORED_ROW_NOTE } from '../lib/mirroredRows'
 import { useMoneyFormatting } from '../hooks/useFormatMoney'
 import { useStore } from '../store'
-import { SheetBackdrop, BalanceRow, OptionCombobox, CatIcon, FormField, KpiCard, KpiGrid, LoadingState, SearchField, SectionBlock, SectionChip, Spacer, TransactionCard } from '../ui'
+import { BalanceRow, OptionCombobox, CatIcon, FormField, KpiCard, KpiGrid, ListStack, LoadingState, ModalActions, ModalShell, SearchField, SectionBlock, SectionChip, Spacer, TransactionCard } from '../ui'
 
 type SavingsType = 'Income' | 'Expense' | 'Transfer'
 type SavingsTab = 'dashboard' | 'transactions'
@@ -55,8 +55,52 @@ interface SavingsFormState {
   category: string
 }
 
+/** Today in India, whatever zone the device is set to — same default as a transaction. */
 function todayISO() {
-  return localIsoDate()
+  return indiaToday()
+}
+
+/**
+ * What each stored type is called on screen.
+ *
+ * The ledger keeps INCOME / EXPENSE / TRANSFER (shared with the register and the
+ * server). In a savings book those read as money arriving, leaving, or moving
+ * between two pots, so the form and chips say that instead. Labels only — the
+ * stored value never changes.
+ */
+const TYPE_LABEL: Record<SavingsType, string> = { Income: 'Deposit', Expense: 'Withdraw', Transfer: 'Transfer' }
+/** Plural, for the filter chips. */
+const TYPE_CHIP_LABEL: Record<SavingsType, string> = { Income: 'Deposits', Expense: 'Withdrawals', Transfer: 'Transfers' }
+/** Singular noun, for a row with no description. */
+const TYPE_NOUN: Record<SavingsType, string> = { Income: 'Deposit', Expense: 'Withdrawal', Transfer: 'Transfer' }
+const SAVINGS_TYPES: readonly SavingsType[] = ['Income', 'Expense', 'Transfer']
+
+/** `"1,250.50"` / `"₹ 500"` → a number; NaN when it is not one. */
+function parseAmountInput(raw: string): number {
+  const clean = String(raw ?? '').replace(/[,\s₹]/g, '')
+  if (!/^\d*\.?\d+$|^\d+\.$/.test(clean)) return NaN
+  return parseFloat(clean)
+}
+
+/**
+ * Same-day order: most recently added first.
+ *
+ * New rows carry a time-ordered id (see `newClientId`). A row mirrored from a
+ * transaction is `txn:<that transaction's id>`, which is just as telling once
+ * the prefix is off. Older random ids read 0 and keep their order below.
+ */
+function addedAt(id: string): number {
+  return idAddedAt(id.startsWith('txn:') ? id.slice(4) : id)
+}
+
+/** `2026-11-08` → `Sun 8 Nov` — day before month, India style (plus the year when it is not this year). */
+function dayLabel(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  if (!y || !m || !d) return iso
+  const date = new Date(y, m - 1, d)
+  // en-US names, like the Transactions day headers: en-IN abbreviates September as "Sept".
+  const label = `${date.toLocaleString('en-US', { weekday: 'short' })} ${d} ${date.toLocaleString('en-US', { month: 'short' })}`
+  return String(y) === todayISO().slice(0, 4) ? label : `${label} ${y}`
 }
 
 /**
@@ -241,12 +285,6 @@ function computeBalances(entries: SavingsEntry[], accounts: readonly SavingsAcco
   return balances
 }
 
-function typeTone(type: SavingsType) {
-  if (type === 'Income') return 'green'
-  if (type === 'Transfer') return 'amber'
-  return 'red'
-}
-
 export default function SavingsPage({
   sheetName = 'Savings',
   accounts: accountsProp,
@@ -255,10 +293,8 @@ export default function SavingsPage({
 }: SavingsPageConfig) {
   const { state: appState } = useStore()
   const { format: fmt, zeroPlaceholder } = useMoneyFormatting()
-  const signedFmt = useCallback((n: number) => {
-    const value = fmt(n)
-    return n < 0 ? `-${value}` : value
-  }, [fmt])
+  /** A balance with its sign: `−₹1,200`, `₹3,800`. */
+  const signedFmt = useCallback((n: number) => `${n < 0 ? '−' : ''}${fmt(Math.abs(n))}`, [fmt])
   const [apiAccounts, setApiAccounts] = useState<SavingsAccount[]>([])
   const [accountsLoading, setAccountsLoading] = useState(!accountsProp)
 
@@ -272,17 +308,25 @@ export default function SavingsPage({
   )
   const [entries, setEntries] = useState<SavingsEntry[]>([])
   const [loading, setLoading] = useState(true)
+  /** A load failure, shown on the page. */
   const [error, setError] = useState('')
+  /** A save / delete / validation failure, shown inside the open sheet. */
+  const [formError, setFormError] = useState('')
   const [activeTab, setActiveTab] = useState<SavingsTab>('dashboard')
   const [typeFilter, setTypeFilter] = useState<string>('All')
   /** The month both tabs are looking at. Balances stay lifetime; flows are monthly. */
   const [monthKey, setMonthKey] = useState<string>(currentMonthKey)
   /** `''` shows every account kind. */
   const [kindFilter, setKindFilter] = useState('')
+  /** Entries narrowed to one account (tapped on the dashboard); `''` for all. */
+  const [accountFilter, setAccountFilter] = useState('')
   const [search, setSearch] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
   const [editEntry, setEditEntry] = useState<SavingsEntry | null>(null)
   const [form, setForm] = useState<SavingsFormState>(() => makeEmptyForm(accountsProp ? accountsFromLegacyNames(accountsProp) : []))
+  /** The form as it opened, so Back / a backdrop tap can ask before discarding edits. */
+  const initialForm = useRef<string>('')
+  const amountRef = useRef<HTMLInputElement>(null)
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [delConfirm, setDelConfirm] = useState(false)
@@ -333,13 +377,21 @@ export default function SavingsPage({
     void loadData()
   }, [loadData])
 
+  // The amount is the one field every entry needs and the first one typed.
+  // Not on edit: opening a row to read it should not pop the keyboard.
+  useEffect(() => {
+    if (!modalOpen || editEntry) return
+    const t = setTimeout(() => amountRef.current?.focus(), 30)
+    return () => clearTimeout(t)
+  }, [modalOpen, editEntry])
+
   const balances = useMemo(() => computeBalances(entries, accounts), [accounts, entries])
   /**
-   * Spendable money, which is what the page is asked for first.
+   * Money saved, which is what the page is asked for first.
    *
    * Open accounts only. A closed account can still carry a residual — a few
-   * rupees of interest credited after the FD was drawn — and calling that
-   * "available" would be a lie. It is not hidden either: the Closed group below
+   * rupees of interest credited after the FD was drawn — and counting that as
+   * saved would be a lie. It is not hidden either: the Closed group below
    * shows the same figure, so the two still add up to the ledger total.
    */
   const availableBalance = useMemo(
@@ -353,32 +405,52 @@ export default function SavingsPage({
     [entries, monthKey],
   )
 
+  /**
+   * In and out for a set of entries.
+   *
+   * Book-wide, transfers move money between two savings accounts, so they are
+   * neither in nor out — they net to zero. Counting them on both sides (as this
+   * once did) inflated each by the full transfer volume while the balance,
+   * computed from the same rows, stayed correct.
+   *
+   * For one account a transfer is real movement, though: out of the source,
+   * into the destination. So when the list is narrowed to an account, its
+   * transfers count on the side they fall.
+   */
+  const flowsOf = useCallback((list: readonly SavingsEntry[], accountId: string) => {
+    let inflow = 0
+    let outflow = 0
+    for (const e of list) {
+      if (accountId) {
+        if (e.account === accountId) {
+          if (e.type === 'Income') inflow += e.amount
+          else outflow += e.amount
+        } else if (e.type === 'Transfer' && e.toAccount === accountId) {
+          inflow += e.amount
+        }
+      } else if (e.type === 'Income') inflow += e.amount
+      else if (e.type === 'Expense') outflow += e.amount
+    }
+    return { inflow, outflow }
+  }, [])
+
+  const monthFlows = useMemo(() => flowsOf(monthEntries, accountFilter), [flowsOf, monthEntries, accountFilter])
+  /** The calendar month we are in, for the overview's "This month" tile. */
+  const thisMonthFlows = useMemo(() => {
+    const key = currentMonthKey()
+    return flowsOf(entries.filter(e => monthKeyOf(e.date) === key), '')
+  }, [flowsOf, entries])
 
   /**
-   * In and out for the selected month.
-   *
-   * Transfers move money between two savings accounts, so at ledger level they
-   * are neither income nor expense — they net to zero. Counting them in both
-   * totals (as this once did) inflated each side by the full transfer volume
-   * while the balance, computed from the same rows, stayed correct: the figures
-   * could not be reconciled against each other.
-   *
-   * Per-account income/expense in `accountSummary` is a different question and
-   * still counts a transfer once on each side, which is right there.
+   * Per-account in and out, lifetime. A transfer counts once on each side here,
+   * which is right for a single account's movement.
    */
-  const monthIn = useMemo(() => monthEntries.filter(e => e.type === 'Income').reduce((s, e) => s + e.amount, 0), [monthEntries])
-  const monthOut = useMemo(() => monthEntries.filter(e => e.type === 'Expense').reduce((s, e) => s + e.amount, 0), [monthEntries])
-
   const accountSummary = useMemo(
     () => accounts.map(({ id, name, kind, closedOn }) => {
-      const accountEntries = entries.filter(e => e.account === id)
-      const transferOut = accountEntries.filter(e => e.type === 'Transfer').reduce((s, e) => s + e.amount, 0)
-      const transferIn = entries.filter(e => e.type === 'Transfer' && e.toAccount === id).reduce((s, e) => s + e.amount, 0)
-      const income = accountEntries.filter(e => e.type === 'Income').reduce((s, e) => s + e.amount, 0) + transferIn
-      const expense = accountEntries.filter(e => e.type === 'Expense').reduce((s, e) => s + e.amount, 0) + transferOut
-      return { id, name, kind, closedOn, balance: balances[id] || 0, income, expense }
+      const { inflow, outflow } = flowsOf(entries, id)
+      return { id, name, kind, closedOn, balance: balances[id] || 0, income: inflow, expense: outflow }
     }),
-    [accounts, balances, entries],
+    [accounts, balances, entries, flowsOf],
   )
 
   /** Open accounts, narrowed by the kind chips. Closed ones get their own group. */
@@ -390,8 +462,31 @@ export default function SavingsPage({
     () => accountSummary.filter(a => a.closedOn && (!kindFilter || a.kind === kindFilter)),
     [accountSummary, kindFilter],
   )
-  const kindTotals = useMemo(
-    () => totalByKind(accountSummary.map(a => ({ accountKind: a.kind, balance: a.balance }))),
+
+  /**
+   * One overview tile per kind that has an open account, in catalog order.
+   *
+   * Open accounts only, so the tiles add up to "Total saved" above them. A
+   * kind is shown even at ₹0: the account exists, and hiding its tile is what
+   * left the old grid with gaps that moved around as balances changed.
+   */
+  const kindTiles = useMemo(() => {
+    const open = accountSummary.filter(a => !a.closedOn)
+    return ACCOUNT_KINDS
+      .filter(k => open.some(a => a.kind === k.value))
+      .map(k => ({
+        kind: k.value,
+        label: k.label,
+        icon: k.icon,
+        total: open.filter(a => a.kind === k.value).reduce((s, a) => s + a.balance, 0),
+      }))
+  }, [accountSummary])
+  /* Unknown kinds fall back to Savings Bank in `accountKindMeta`; count them
+     there too so no open account is left out of the tiles. */
+  const unknownKindTotal = useMemo(
+    () => accountSummary
+      .filter(a => !a.closedOn && !ACCOUNT_KINDS.some(k => k.value === a.kind))
+      .reduce((s, a) => s + a.balance, 0),
     [accountSummary],
   )
 
@@ -412,44 +507,45 @@ export default function SavingsPage({
     [accounts, editEntry],
   )
 
-
   /**
-   * How far each recurring deposit has got.
+   * How far each recurring deposit has got, keyed by account id.
    *
    * Progress is counted from money actually deposited rather than from a
    * schedule, so a missed month shows as a missed month instead of the app
    * assuming the instalment happened. Contributions arrive as Income (a direct
    * deposit) or as a Transfer into the account.
    */
-  const rdProgress = useMemo(
-    () =>
-      accounts
-        .filter((a): a is SavingsAccount & { rd: NonNullable<SavingsAccount['rd']> } => Boolean(a.rd))
-        .map(a => {
-          const paid = entries
-            .filter(e => (e.type === 'Income' && e.account === a.id) || (e.type === 'Transfer' && e.toAccount === a.id))
-            .reduce((sum, e) => sum + e.amount, 0)
-          const done = Math.floor(paid / a.rd.instalment)
-          const total = a.rd.months ?? 0
-          const maturity =
-            a.rd.startDate && a.rd.months
-              ? (() => {
-                  // Build in local time so the maturity day matches the start day
-                  // regardless of the viewer's UTC offset.
-                  const [sy, sm, sd] = a.rd.startDate.split('-').map(Number)
-                  const d = new Date(sy, sm - 1 + (a.rd.months as number), sd)
-                  return localIsoDate(d)
-                })()
-              : null
-          return { id: a.id, name: a.name, paid, done, total, maturity, instalment: a.rd.instalment }
-        }),
-    [accounts, entries],
-  )
-  /** A closed RD has nothing left to track, so it drops out of the progress list. */
-  const openRdProgress = useMemo(() => {
-    const closed = new Set(accounts.filter(a => a.closedOn).map(a => a.id))
-    return rdProgress.filter(r => !closed.has(r.id))
-  }, [accounts, rdProgress])
+  const rdProgress = useMemo(() => {
+    const out = new Map<string, { done: number; total: number; maturity: string | null; instalment: number }>()
+    for (const a of accounts) {
+      if (!a.rd) continue
+      const rd = a.rd
+      const paid = entries
+        .filter(e => (e.type === 'Income' && e.account === a.id) || (e.type === 'Transfer' && e.toAccount === a.id))
+        .reduce((sum, e) => sum + e.amount, 0)
+      const maturity =
+        rd.startDate && rd.months
+          ? (() => {
+              // Build in local time so the maturity day matches the start day
+              // regardless of the viewer's UTC offset.
+              const [sy, sm, sd] = (rd.startDate as string).split('-').map(Number)
+              return localIsoDate(new Date(sy, sm - 1 + (rd.months as number), sd))
+            })()
+          : null
+      out.set(a.id, { done: Math.floor(paid / rd.instalment), total: rd.months ?? 0, maturity, instalment: rd.instalment })
+    }
+    return out
+  }, [accounts, entries])
+
+  /** "RD · 11 of 60 paid · matures Jan 2030" — the card's second line. */
+  function accountSubtitle(id: string, kindLabel: string): string {
+    const rd = rdProgress.get(id)
+    if (!rd) return kindLabel
+    const progress = rd.total
+      ? `${rd.done} of ${rd.total} paid${rd.maturity ? ` · matures ${monthYearLabel(rd.maturity)}` : ''}`
+      : `${rd.done} paid · ${fmt(rd.instalment)} a month`
+    return `${kindLabel} · ${progress}`
+  }
 
   /**
    * Searching escapes the month.
@@ -466,55 +562,84 @@ export default function SavingsPage({
     const q = search.trim().toLowerCase()
     return scope
       .filter(e => typeFilter === 'All' || e.type === typeFilter)
+      .filter(e => !accountFilter || e.account === accountFilter || e.toAccount === accountFilter)
       .filter(e => {
         return !q
           || e.desc.toLowerCase().includes(q)
           || e.accountName.toLowerCase().includes(q)
           || (e.toAccountName?.toLowerCase().includes(q) ?? false)
           || e.type.toLowerCase().includes(q)
+          || TYPE_NOUN[e.type].toLowerCase().includes(q)
           || (e.category?.toLowerCase().includes(q) ?? false)
       })
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-  }, [entries, monthEntries, searchingAllMonths, typeFilter, search])
+      // Newest date first, then most recently added within a day.
+      .sort((a, b) => toDateInput(b.date).localeCompare(toDateInput(a.date)) || addedAt(b.id) - addedAt(a.id))
+  }, [entries, monthEntries, searchingAllMonths, typeFilter, accountFilter, search])
+
+  /** The sorted list cut into days, each with its own signed total. */
+  const days = useMemo(() => {
+    const out: { date: string; items: SavingsEntry[]; net: number }[] = []
+    for (const e of filteredEntries) {
+      const date = toDateInput(e.date)
+      let day = out[out.length - 1]
+      if (!day || day.date !== date) {
+        day = { date, items: [], net: 0 }
+        out.push(day)
+      }
+      day.items.push(e)
+    }
+    for (const day of out) {
+      const { inflow, outflow } = flowsOf(day.items, accountFilter)
+      day.net = inflow - outflow
+    }
+    return out
+  }, [filteredEntries, flowsOf, accountFilter])
+
+  const accountFilterName = accountFilter ? accountNameById(accounts, accountFilter) : ''
 
   /** The open entry came from a transaction: the register owns every field. */
   const editIsMirrored = Boolean(editEntry && isMirroredRow(editEntry.id))
+  const formDirty =
+    modalOpen && !editIsMirrored && (JSON.stringify(form) !== initialForm.current || (!editEntry && form.amount.trim() !== ''))
 
-  function resetModal() {
-    setEditEntry(null)
-    setForm(makeEmptyForm(accounts))
+  function openForm(next: SavingsFormState, entry: SavingsEntry | null) {
+    setEditEntry(entry)
+    setFormError('')
+    setDelConfirm(false)
+    setForm(next)
+    initialForm.current = JSON.stringify(next)
+    setModalOpen(true)
   }
 
   function closeModal() {
-    setError('')
+    setFormError('')
     setModalOpen(false)
-    resetModal()
+    setEditEntry(null)
+    setForm(makeEmptyForm(accounts))
     setSaving(false)
     setDeleting(false)
     setDelConfirm(false)
   }
 
   function openAdd() {
-    resetModal()
-    setError('')
-    setDelConfirm(false)
-    setModalOpen(true)
+    const next = makeEmptyForm(accounts)
+    // Adding from an account's own list: that account is the obvious one.
+    if (accountFilter && accounts.some(a => a.id === accountFilter && !a.closedOn)) {
+      next.account = accountFilter
+      if (next.toAccount === accountFilter) {
+        next.toAccount = accounts.find(a => !a.closedOn && a.id !== accountFilter)?.id ?? next.toAccount
+      }
+    }
+    openForm(next, null)
   }
 
   /** Same as add, but prefilled from an existing entry and dated today. */
   function openDuplicate(e: SavingsEntry) {
-    setEditEntry(null)
-    setError('')
-    setDelConfirm(false)
-    setForm(duplicateOf(e, accounts))
-    setModalOpen(true)
+    openForm(duplicateOf(e, accounts), null)
   }
 
   function openEdit(e: SavingsEntry) {
-    setEditEntry(e)
-    setError('')
-    setDelConfirm(false)
-    setForm({
+    openForm({
       date: toDateInput(e.date),
       account: e.account,
       amount: String(e.amount),
@@ -522,22 +647,57 @@ export default function SavingsPage({
       type: e.type,
       toAccount: e.toAccount ?? accounts.find(a => a.id !== e.account)?.id ?? accounts[0]?.id ?? '',
       category: e.category ?? 'Others',
-    })
-    setModalOpen(true)
+    }, e)
+  }
+
+  /** Dashboard → this account's entries. */
+  function showAccountEntries(id: string) {
+    setAccountFilter(id)
+    setActiveTab('transactions')
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0 })
   }
 
   function setField<K extends keyof SavingsFormState>(k: K, v: SavingsFormState[K]) {
+    setFormError('')
     setForm(f => ({ ...f, [k]: v }))
   }
 
+  /** Switching to Transfer needs a destination other than the source. */
+  function setType(type: SavingsType) {
+    setFormError('')
+    setForm(f => {
+      if (type !== 'Transfer' || (f.toAccount && f.toAccount !== f.account)) return { ...f, type }
+      const to = formAccounts.find(a => a.id !== f.account)?.id ?? f.toAccount
+      return { ...f, type, toAccount: to }
+    })
+  }
+
+  function validate(): string {
+    const amount = parseAmountInput(form.amount)
+    if (!form.amount.trim()) return 'Enter an amount.'
+    if (!Number.isFinite(amount) || amount <= 0) return 'Enter an amount greater than zero.'
+    if (!form.account) return 'Pick an account.'
+    if (form.type === 'Transfer') {
+      if (!form.toAccount) return 'Pick the account the money goes to.'
+      if (form.toAccount === form.account) return 'Pick a different account to transfer to.'
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date)) return 'Pick a date.'
+    return ''
+  }
+
   async function save() {
-    if (!form.amount || parseFloat(form.amount) <= 0 || saving || deleting) return
+    if (saving || deleting) return
+    const problem = validate()
+    if (problem) {
+      setFormError(problem)
+      return
+    }
     setSaving(true)
-    setError('')
+    setFormError('')
     const payload: Record<string, unknown> = {
       date: form.date,
       account: form.account,
-      amount: parseFloat(form.amount),
+      amount: parseAmountInput(form.amount),
       desc: form.desc.trim(),
       type: form.type === 'Income' ? 'INCOME' : form.type === 'Expense' ? 'EXPENSE' : 'TRANSFER',
     }
@@ -550,7 +710,7 @@ export default function SavingsPage({
       closeModal()
       await loadData()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Save failed')
+      setFormError(e instanceof Error ? e.message : 'Save failed')
     } finally {
       setSaving(false)
     }
@@ -563,7 +723,7 @@ export default function SavingsPage({
       return
     }
     setDeleting(true)
-    setError('')
+    setFormError('')
     const deletingId = editEntry.id
     try {
       await api.deleteSavings(deletingId, sheetName)
@@ -572,7 +732,7 @@ export default function SavingsPage({
       closeModal()
       await loadData()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Delete failed')
+      setFormError(e instanceof Error ? e.message : 'Delete failed')
     } finally {
       setDeleting(false)
     }
@@ -591,6 +751,60 @@ export default function SavingsPage({
           )}
         </div>
       </div>
+    )
+  }
+
+  /** In / Out on an account card: a zero is just a muted figure, no colour or arrow. */
+  function flowProps(income: number, expense: number) {
+    return {
+      income: fmt(income),
+      expense: fmt(expense),
+      incomeTone: income ? ('green' as const) : ('muted' as const),
+      expenseTone: expense ? ('red' as const) : ('muted' as const),
+      incomeIcon: income ? <ArrowDownRight size={11} strokeWidth={2.4} /> : undefined,
+      expenseIcon: expense ? <ArrowUpRight size={11} strokeWidth={2.4} /> : undefined,
+    }
+  }
+
+  const thisMonthNet = thisMonthFlows.inflow - thisMonthFlows.outflow
+  const overviewTiles = kindTiles.map(t => (t.kind === 'savings_bank' ? { ...t, total: t.total + unknownKindTotal } : t))
+  // "Total saved" spans the row; the kind tiles pair up beneath it. An odd
+  // count would leave one tile alone on the last row, so the month's flow
+  // fills the gap.
+  const showThisMonthTile = overviewTiles.length % 2 === 1
+
+  function entryRow(e: SavingsEntry) {
+    const mirrored = isMirroredRow(e.id)
+    const isTransfer = e.type === 'Transfer'
+    const route = isTransfer && e.toAccountName ? `${e.accountName} → ${e.toAccountName}` : e.accountName
+    // A blank description falls back to the category (withdrawals) or the type,
+    // and the sub-line then skips the category rather than saying it twice.
+    const title = e.desc.trim() || (e.type === 'Expense' && e.category ? e.category : TYPE_NOUN[e.type])
+    const meta = [
+      e.type === 'Expense' && e.desc.trim() ? e.category || 'Others' : '',
+      route,
+      mirrored ? MIRRORED_ROW_BADGE : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    const icon =
+      e.type === 'Income'
+        ? <ArrowDownRight size={14} />
+        : isTransfer
+          ? <Repeat2 size={14} />
+          : <CatIcon cat={e.category || 'Others'} size={14} />
+    return (
+      <TransactionCard
+        key={e.id}
+        variant="row"
+        title={title}
+        meta={meta}
+        amount={`${e.type === 'Income' ? '+' : e.type === 'Expense' ? '−' : ''}${fmt(e.amount)}`}
+        tone={e.type === 'Income' ? 'green' : e.type === 'Expense' ? 'red' : 'navy'}
+        icon={icon}
+        onClick={() => openEdit(e)}
+        onDuplicate={() => openDuplicate(e)}
+      />
     )
   }
 
@@ -619,14 +833,33 @@ export default function SavingsPage({
         {activeTab === 'dashboard' && (
           <>
             <SectionBlock title={`${title} Metrics`} icon={<BarChart3 size={14} />} right={loading ? <LoadingState variant="inline" /> : null}>
-              <div className="savings-page-metrics ui-stack">
-                {/* Balances only. In and Out are month figures and now live on
-                    the Entries tab beside the month switcher that drives them —
-                    here they showed a month you could not change. */}
-                <KpiGrid>
-                  <KpiCard full label="Available" value={signedFmt(availableBalance)} tone="navy" icon={<Wallet size={14} />} />
+              <div className="savings-page-metrics">
+                {/* One 2-column grid with no orphan: Total saved spans the top
+                    row, kinds pair up beneath, and "This month" fills an odd
+                    slot. Kind tiles filter the account list below. */}
+                <KpiGrid variant="compact" className="savings-overview-grid">
+                  <KpiCard full label="Total saved" value={signedFmt(availableBalance)} tone="navy" icon={<Wallet size={14} />} />
+                  {overviewTiles.map(t => (
+                    <KpiCard
+                      key={t.kind}
+                      label={t.label}
+                      value={signedFmt(t.total)}
+                      tone={t.total < 0 ? 'red' : 'muted'}
+                      icon={<t.icon size={14} />}
+                      className={kindFilter === t.kind ? 'savings-kind-tile--active' : ''}
+                      onClick={() => setKindFilter(f => (f === t.kind ? '' : t.kind))}
+                    />
+                  ))}
+                  {showThisMonthTile && (
+                    <KpiCard
+                      label="This month"
+                      value={`${thisMonthNet > 0 ? '+' : thisMonthNet < 0 ? '−' : ''}${fmt(Math.abs(thisMonthNet))}`}
+                      subtitle={`in ${fmt(thisMonthFlows.inflow)} · out ${fmt(thisMonthFlows.outflow)}`}
+                      tone={thisMonthNet > 0 ? 'green' : thisMonthNet < 0 ? 'red' : 'muted'}
+                      icon={<CalendarDays size={14} />}
+                    />
+                  )}
                 </KpiGrid>
-                <AccountKindTotals totals={kindTotals} formatValue={fmt} onSelect={setKindFilter} />
               </div>
             </SectionBlock>
 
@@ -639,15 +872,14 @@ export default function SavingsPage({
                     <BalanceRow
                       key={id}
                       title={name}
-                      subtitle={meta.label}
+                      subtitle={accountSubtitle(id, meta.label)}
                       icon={<meta.icon size={14} aria-hidden />}
                       iconTone={balance < 0 ? 'red' : 'navy'}
                       value={signedFmt(balance)}
                       valueTone={balance < 0 ? 'red' : undefined}
-                      income={fmt(income)}
-                      expense={fmt(expense)}
-                      incomeIcon={<ArrowDownRight size={11} strokeWidth={2.4} />}
-                      expenseIcon={<ArrowUpRight size={11} strokeWidth={2.4} />}
+                      {...flowProps(income, expense)}
+                      onClick={() => showAccountEntries(id)}
+                      ariaLabel={`${name}, ${signedFmt(balance)}. Show entries`}
                     />
                   )
                 })}
@@ -658,8 +890,8 @@ export default function SavingsPage({
             </SectionBlock>
 
             {/* Closed accounts keep their history and whatever is left in them.
-                They sit apart from Available rather than being hidden, so the two
-                groups still add up to the ledger total. */}
+                They sit apart from Total saved rather than being hidden, so the
+                two groups still add up to the ledger total. */}
             {closedAccounts.length > 0 && (
               <>
                 <Spacer size={6} />
@@ -676,31 +908,11 @@ export default function SavingsPage({
                           iconTone="muted"
                           value={signedFmt(balance)}
                           valueTone="muted"
+                          onClick={() => showAccountEntries(id)}
+                          ariaLabel={`${name}, closed, ${signedFmt(balance)}. Show entries`}
                         />
                       )
                     })}
-                  </div>
-                </SectionBlock>
-              </>
-            )}
-
-            {openRdProgress.length > 0 && (
-              <>
-                <Spacer size={6} />
-                <SectionBlock title="Recurring deposits" icon={<Repeat2 size={14} />}>
-                  <div className="ui-stack">
-                    {openRdProgress.map(rd => (
-                      <BalanceRow
-                        key={rd.id}
-                        title={rd.name}
-                        subtitle={
-                          rd.total
-                            ? `${rd.done} of ${rd.total} paid${rd.maturity ? ` · matures ${monthYearLabel(rd.maturity)}` : ''}`
-                            : `${rd.done} paid · ${fmt(rd.instalment)} a month`
-                        }
-                        value={fmt(rd.paid)}
-                      />
-                    ))}
                   </div>
                 </SectionBlock>
               </>
@@ -714,14 +926,9 @@ export default function SavingsPage({
           <>
             {/* Two fixed rows: the stepper with the month centred between
                 edge-pinned arrows, then the month's in and out in a divided
-                half-and-half row beneath it.
-                These were a pill, then a pair of KPI tiles, then a section
-                header that repeated the month a third time — some 600px before
-                the first entry on a phone. The figures are context for the list,
-                not headline metrics, so they read at label size. Splitting them
-                into their own row means an amount of any length lands in a cell
-                that was always going to be there: nothing reflows, and the month
-                never shifts off centre. */}
+                half-and-half row beneath it. The figures are context for the
+                list, not headline metrics, so they read at label size. With an
+                account chip on, they are that account's in and out. */}
             <div className="savings-month-bar">
               <div className="savings-month-stepper">
                 <button type="button" className="nav-arrow" onClick={() => setMonthKey(k => shiftMonthKey(k, -1))} aria-label="Previous month">
@@ -733,101 +940,106 @@ export default function SavingsPage({
                 </button>
               </div>
               <div className="savings-month-flows">
-                <div className="savings-month-flow ui-tone-green">
+                <div className={`savings-month-flow ${monthFlows.inflow ? 'ui-tone-green' : 'ui-tone-muted'}`}>
                   <div className="savings-month-flow-head">
                     <span className="savings-month-flow-label">In</span>
-                    <span className="savings-month-flow-icon">
-                      <ArrowDownRight size={11} strokeWidth={2.4} aria-hidden />
-                    </span>
+                    {monthFlows.inflow ? (
+                      <span className="savings-month-flow-icon">
+                        <ArrowDownRight size={11} strokeWidth={2.4} aria-hidden />
+                      </span>
+                    ) : null}
                   </div>
-                  <span className="savings-month-flow-value">{fmt(monthIn)}</span>
+                  <span className="savings-month-flow-value">{fmt(monthFlows.inflow)}</span>
                 </div>
-                <div className="savings-month-flow ui-tone-red">
+                <div className={`savings-month-flow ${monthFlows.outflow ? 'ui-tone-red' : 'ui-tone-muted'}`}>
                   <div className="savings-month-flow-head">
                     <span className="savings-month-flow-label">Out</span>
-                    <span className="savings-month-flow-icon">
-                      <ArrowUpRight size={11} strokeWidth={2.4} aria-hidden />
-                    </span>
+                    {monthFlows.outflow ? (
+                      <span className="savings-month-flow-icon">
+                        <ArrowUpRight size={11} strokeWidth={2.4} aria-hidden />
+                      </span>
+                    ) : null}
                   </div>
-                  <span className="savings-month-flow-value">{fmt(monthOut)}</span>
+                  <span className="savings-month-flow-value">{fmt(monthFlows.outflow)}</span>
                 </div>
               </div>
             </div>
             <Spacer size={8} />
-          <SectionBlock
-            title="Entries"
-            icon={<LayoutDashboard size={14} />}
-            subtitle={searchingAllMonths ? 'Searching every month' : undefined}
-            right={<SectionChip>{filteredEntries.length}</SectionChip>}
-          >
-            <SearchField
-              value={search}
-              placeholder="Search desc, account, type..."
-              onChange={setSearch}
-              onClear={() => setSearch('')}
-              prefix={<Search size={15} />}
-            />
-            <Spacer size={8} />
-            <div className="pills">
-              {['All', 'Income', 'Expense', 'Transfer'].map(item => (
-                <button
-                  key={item}
-                  type="button"
-                  className={`pill ${typeFilter === item ? 'active' : ''}`}
-                  onClick={() => setTypeFilter(item)}
-                >
-                  {item}
-                </button>
-              ))}
-            </div>
-            {loading && <LoadingState variant="section" />}
+            <SectionBlock
+              title="Entries"
+              icon={<LayoutDashboard size={14} />}
+              subtitle={searchingAllMonths ? 'Searching every month' : undefined}
+              right={<SectionChip>{filteredEntries.length}</SectionChip>}
+            >
+              <div className="ui-stack">
+                <SearchField
+                  value={search}
+                  placeholder="Search description, account, type…"
+                  onChange={setSearch}
+                  onClear={() => setSearch('')}
+                  prefix={<Search size={15} />}
+                />
+                <div className="ui-kit-filter-row">
+                  {accountFilter && (
+                    <button
+                      type="button"
+                      className="ui-kit-filter-pill ui-kit-filter-pill--active savings-account-chip"
+                      onClick={() => setAccountFilter('')}
+                      aria-label={`Showing ${accountFilterName} only. Show all accounts`}
+                    >
+                      {accountFilterName} ×
+                    </button>
+                  )}
+                  {(['All', ...SAVINGS_TYPES] as const).map(item => (
+                    <button
+                      key={item}
+                      type="button"
+                      className={`ui-kit-filter-pill${typeFilter === item ? ' active' : ''}`}
+                      aria-pressed={typeFilter === item}
+                      onClick={() => setTypeFilter(item)}
+                    >
+                      {item === 'All' ? 'All' : TYPE_CHIP_LABEL[item]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </SectionBlock>
 
-            {!loading && filteredEntries.length === 0 && (
-              <p style={{ color: 'var(--muted)', padding: '0.25rem 0', fontSize: 14 }}>
-                {searchingAllMonths ? 'No entries match that search.' : `No entries in ${monthKeyLabel(monthKey)}.`}
-              </p>
-            )}
-
-            {!loading && filteredEntries.length > 0 && (
-              <div className="txn-cards">
-                {filteredEntries.map(e => {
-                  let titleText = ''
-                  if (e.type === 'Transfer' && e.toAccountName) {
-                    titleText = e.desc?.trim()
-                      ? `${e.desc} · ${e.accountName} → ${e.toAccountName}`
-                      : `${e.accountName} → ${e.toAccountName}`
-                  } else {
-                    titleText = e.desc || e.accountName
-                  }
-                  if (isMirroredRow(e.id)) titleText = `${titleText} · ${MIRRORED_ROW_BADGE}`
-                  const txnIcon =
-                    e.type === 'Income'
-                      ? <ArrowDownRight size={14} />
-                      : e.type === 'Transfer'
-                        ? <Repeat2 size={14} />
-                        : e.category
-                          ? <CatIcon cat={e.category} size={14} />
-                          : <ArrowUpRight size={14} />
-                  return (
-                    <TransactionCard
-                      key={e.id}
-                      title={titleText}
-                      amount={`${e.type === 'Income' ? '+' : e.type === 'Transfer' ? '↔' : '−'}${fmt(e.amount)}`}
-                      type={e.type}
-                      date={e.date}
-                      tone={typeTone(e.type)}
-                      icon={txnIcon}
-                      onClick={() => openEdit(e)}
-                      onDuplicate={ev => {
-                        ev.stopPropagation()
-                        openDuplicate(e)
-                      }}
-                    />
-                  )
-                })}
+            {loading ? (
+              <LoadingState variant="section" />
+            ) : days.length === 0 ? (
+              <div className="txn-empty" data-testid="savings-empty">
+                <div>
+                  {searchingAllMonths
+                    ? 'No entries match that search.'
+                    : `No entries${accountFilter ? ` for ${accountFilterName}` : ''} in ${monthKeyLabel(monthKey)}.`}
+                </div>
+                {(accountFilter || typeFilter !== 'All') && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-cancel"
+                    onClick={() => { setAccountFilter(''); setTypeFilter('All') }}
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="ui-stack savings-days">
+                {days.map(day => (
+                  <div key={day.date} data-day={day.date}>
+                    <div className="ui-kit-txn-daybar">
+                      <span>{dayLabel(day.date)}</span>
+                      <strong>
+                        {day.net < 0 ? '−' : day.net > 0 ? '+' : ''}
+                        {fmt(Math.abs(day.net))}
+                      </strong>
+                    </div>
+                    <ListStack>{day.items.map(entryRow)}</ListStack>
+                  </div>
+                ))}
               </div>
             )}
-          </SectionBlock>
           </>
         )}
 
@@ -851,83 +1063,107 @@ export default function SavingsPage({
       </div>
 
       {modalOpen && (
-        <SheetBackdrop onClose={closeModal}>
-          <div className="modal" onClick={e => e.stopPropagation()}>
-            <div className="modal-hd modal-hd--blue">
-              <span className="modal-title">{editEntry ? `Edit ${title} Transaction` : `Add ${title} Transaction`}</span>
-              <button type="button" className="modal-close" aria-label="Close" onClick={closeModal}><X size={18} /></button>
-            </div>
-
-            <div className="modal-body">
-              <div className="ui-stack">
-                {editIsMirrored && (
-                  <p className="ui-kit-callout ui-tone-amber" role="note">
-                    {MIRRORED_ROW_NOTE}
-                  </p>
-                )}
-                <FormField label="Date">
-                  <input className="form-inp" disabled={editIsMirrored} type="date" value={form.date} onChange={e => setField('date', e.target.value)} />
-                </FormField>
-                <FormField label="Account">
-                  <select className="form-sel" disabled={editIsMirrored} value={form.account} onChange={e => {
-                    const newAccount = e.target.value
-                    setField('account', newAccount)
-                    if (form.toAccount === newAccount) {
-                      const newToAcct = formAccounts.find(a => a.id !== newAccount)
-                      if (newToAcct) setField('toAccount', newToAcct.id)
-                    }
-                  }}>
-                    {formAccounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-                  </select>
-                </FormField>
-                <FormField label="Amount">
-                  <input className="form-inp" disabled={editIsMirrored} type="number" min="0" step="1" placeholder={zeroPlaceholder} value={form.amount} onChange={e => setField('amount', e.target.value)} />
-                </FormField>
-                <FormField label="Description">
-                  <input className="form-inp" disabled={editIsMirrored} type="text" placeholder="Add note" value={form.desc} onChange={e => setField('desc', e.target.value)} />
-                </FormField>
-                <FormField label="Type">
-                  <select className="form-sel" disabled={editIsMirrored} value={form.type} onChange={e => setField('type', e.target.value as SavingsType)}>
-                    <option value="Income">Income</option>
-                    <option value="Expense">Expense</option>
-                    <option value="Transfer">Transfer</option>
-                  </select>
-                </FormField>
-                {form.type === 'Expense' && (
-                  <FormField label="Category">
-                    <OptionCombobox value={form.category} options={savingsExpenseCategories} onChange={(v: string) => setField('category', v)} />
-                  </FormField>
-                )}
-                {form.type === 'Transfer' && (
-                  <FormField label="To Account">
-                    <select className="form-sel" disabled={editIsMirrored} value={form.toAccount} onChange={e => setField('toAccount', e.target.value)}>
-                      {formAccounts.filter(a => a.id !== form.account).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-                    </select>
-                  </FormField>
-                )}
+        <ModalShell
+          title={editEntry ? `Edit ${title.toLowerCase()} entry` : `Add ${title.toLowerCase()} entry`}
+          onClose={closeModal}
+          dirty={formDirty}
+          error={formError}
+          footer={
+            <ModalActions
+              primaryLabel={saving ? 'Saving…' : editEntry ? 'Save' : 'Add'}
+              onPrimary={() => void save()}
+              secondaryLabel={editIsMirrored ? 'Close' : 'Cancel'}
+              onSecondary={closeModal}
+              disabled={saving || deleting}
+              // Nothing to save on a mirrored row: the transaction owns every
+              // field. Delete stays live — it unlinks the pair and keeps the
+              // transaction.
+              hidePrimary={editIsMirrored}
+              leading={editEntry ? (
+                <button
+                  type="button"
+                  className="ui-kit-btn ui-kit-btn--solid btn-red"
+                  onClick={() => void del()}
+                  disabled={saving || deleting}
+                >
+                  {deleting ? 'Deleting…' : delConfirm ? 'Confirm delete?' : 'Delete'}
+                </button>
+              ) : null}
+            />
+          }
+        >
+          <form className="ui-stack" onSubmit={e => { e.preventDefault(); void save() }} noValidate>
+            {editIsMirrored && (
+              <p className="ui-kit-callout ui-tone-amber" role="note">
+                {MIRRORED_ROW_NOTE}
+              </p>
+            )}
+            <FormField label="Amount">
+              <input
+                ref={amountRef}
+                className="form-inp"
+                disabled={editIsMirrored}
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                enterKeyHint="next"
+                placeholder={zeroPlaceholder}
+                value={form.amount}
+                onChange={e => setField('amount', e.target.value)}
+              />
+            </FormField>
+            <div className="ui-kit-field">
+              <span className="form-lbl" id="savings-type-label">Type</span>
+              <div className="ui-kit-seg" role="radiogroup" aria-labelledby="savings-type-label">
+                {SAVINGS_TYPES.map(t => (
+                  <button
+                    key={t}
+                    type="button"
+                    role="radio"
+                    aria-checked={form.type === t}
+                    className={`ui-kit-seg-btn${form.type === t ? ' active' : ''}`}
+                    data-type={t}
+                    disabled={editIsMirrored}
+                    onClick={() => setType(t)}
+                  >
+                    {TYPE_LABEL[t]}
+                  </button>
+                ))}
               </div>
             </div>
-
-            <div className="modal-foot">
-              {editEntry && (
-                <button type="button" className="btn btn-sm btn-red" onClick={del} disabled={saving || deleting}>
-                  {deleting ? 'Deleting...' : delConfirm ? 'Confirm delete?' : 'Delete'}
-                </button>
-              )}
-              <div className="modal-foot-l" />
-              <button type="button" className="btn btn-sm btn-cancel" onClick={closeModal} disabled={saving || deleting}>
-                {editIsMirrored ? 'Close' : 'Cancel'}
-              </button>
-              {/* Nothing here to save: the transaction owns every field. Delete
-                  stays live — it unlinks the pair and keeps the transaction. */}
-              {!editIsMirrored && (
-                <button type="button" className="btn btn-sm btn-green" onClick={save} disabled={saving || deleting}>
-                  {saving ? 'Saving...' : editEntry ? 'Save' : 'Add'}
-                </button>
-              )}
-            </div>
-          </div>
-        </SheetBackdrop>
+            <FormField label={form.type === 'Transfer' ? 'From account' : 'Account'}>
+              <select className="form-sel" disabled={editIsMirrored} value={form.account} onChange={e => {
+                const newAccount = e.target.value
+                setField('account', newAccount)
+                if (form.toAccount === newAccount) {
+                  const newToAcct = formAccounts.find(a => a.id !== newAccount)
+                  if (newToAcct) setField('toAccount', newToAcct.id)
+                }
+              }}>
+                {formAccounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </FormField>
+            {form.type === 'Transfer' && (
+              <FormField label="To account">
+                <select className="form-sel" disabled={editIsMirrored} value={form.toAccount} onChange={e => setField('toAccount', e.target.value)}>
+                  {formAccounts.filter(a => a.id !== form.account).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </FormField>
+            )}
+            {form.type === 'Expense' && (
+              <div className="ui-kit-field">
+                <span className="form-lbl">Category</span>
+                <OptionCombobox value={form.category} options={savingsExpenseCategories} onChange={(v: string) => setField('category', v)} />
+              </div>
+            )}
+            <FormField label="Description">
+              <input className="form-inp" disabled={editIsMirrored} type="text" placeholder="Optional" value={form.desc} onChange={e => setField('desc', e.target.value)} />
+            </FormField>
+            <FormField label="Date">
+              <input className="form-inp" disabled={editIsMirrored} type="date" value={form.date} onChange={e => setField('date', e.target.value)} />
+            </FormField>
+          </form>
+        </ModalShell>
       )}
     </div>
   )

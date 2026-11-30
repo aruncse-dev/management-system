@@ -546,6 +546,7 @@ export function BalanceRow({
   iconTone = 'navy',
   valueTone,
   onClick,
+  ariaLabel,
 }: {
   title?: string
   value: ReactNode
@@ -557,14 +558,17 @@ export function BalanceRow({
   expenseIcon?: ReactNode
   incomeLabel?: string
   expenseLabel?: string
-  incomeTone?: 'green' | 'red'
-  expenseTone?: 'green' | 'red'
+  /** `muted` for a flow with nothing in it: a ₹0 needs no colour or arrow. */
+  incomeTone?: 'green' | 'red' | 'muted'
+  expenseTone?: 'green' | 'red' | 'muted'
   /** Leading chip, e.g. the account-kind icon. Sits left of the title. */
   icon?: ReactNode
   iconTone?: Extract<UiTone, 'green' | 'red' | 'amber' | 'navy' | 'muted'>
   /** Colours the headline figure — for an overdrawn balance. */
   valueTone?: Extract<UiTone, 'green' | 'red' | 'amber' | 'navy' | 'muted'>
   onClick?: () => void
+  /** Accessible name for a tappable row, e.g. "Show entries for SBI Savings". */
+  ariaLabel?: string
 }) {
   const body = (
     <>
@@ -611,7 +615,7 @@ export function BalanceRow({
 
   if (!onClick) return <div className="ui-kit-card ui-kit-balance-card">{body}</div>
   return (
-    <button type="button" className="ui-kit-card ui-kit-balance-card ui-kit-balance-card--btn" onClick={onClick}>
+    <button type="button" className="ui-kit-card ui-kit-balance-card ui-kit-balance-card--btn" onClick={onClick} aria-label={ariaLabel}>
       {body}
     </button>
   )

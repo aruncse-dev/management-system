@@ -1190,6 +1190,10 @@
 .ui-kit-balance-flow-item.ui-tone-red strong {
   color: var(--rm);
 }
+.ui-kit-balance-flow-item.ui-tone-muted strong {
+  color: var(--muted);
+  font-weight: 550;
+}
 .ui-kit-balance-stat {
   font-size: 11px;
   font-weight: 650;
