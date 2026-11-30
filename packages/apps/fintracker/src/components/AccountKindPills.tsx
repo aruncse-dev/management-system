@@ -1,6 +1,4 @@
-import type { ReactNode } from 'react'
-import { ACCOUNT_KINDS, accountKindMeta } from '../config'
-import { KpiCard, KpiGrid } from '../ui'
+import { ACCOUNT_KINDS } from '../config'
 
 /** `''` means no filter — every kind shown. */
 export type AccountKindFilter = string
@@ -10,7 +8,7 @@ export type AccountKindFilter = string
  *
  * Labels only. The amounts used to ride on these chips, which made a control
  * you tap to filter double as a figure you read — the two jobs want different
- * shapes, so the money moved to `AccountKindTotals` below.
+ * shapes, so the money lives in the Savings overview tiles instead.
  *
  * Only kinds that actually have an account are offered. An FD chip on a book
  * with no FD is a chip that can only ever return nothing, the same mistake the
@@ -57,64 +55,6 @@ export function AccountKindPills({
       ))}
     </div>
   )
-}
-
-/**
- * Available money per account kind, as KPI tiles.
- *
- * A kind is dropped when it holds nothing — no accounts, or they net to zero.
- * A tile reading "FD ₹0" for a book with no FD is noise, and unlike the filter
- * chips nothing becomes unreachable by hiding it: the chips still offer every
- * kind that has an account, whatever its balance.
- */
-export function AccountKindTotals({
-  totals,
-  formatValue,
-  onSelect,
-}: {
-  totals: Record<string, number>
-  formatValue: (n: number) => string
-  /** Tapping a tile filters to that kind, where the page supports it. */
-  onSelect?: (kind: string) => void
-}): ReactNode {
-  const present = ACCOUNT_KINDS.filter(k => (totals[k.value] ?? 0) !== 0)
-  if (present.length === 0) return null
-
-  return (
-    <KpiGrid variant="compact">
-      {present.map(k => {
-        const value = totals[k.value] ?? 0
-        const meta = accountKindMeta(k.value)
-        return (
-          <KpiCard
-            key={k.value}
-            label={k.label}
-            value={`${value < 0 ? '−' : ''}${formatValue(Math.abs(value))}`}
-            tone={value < 0 ? 'red' : 'muted'}
-            icon={<meta.icon size={14} />}
-            onClick={onSelect ? () => onSelect(k.value) : undefined}
-          />
-        )
-      })}
-    </KpiGrid>
-  )
-}
-
-/**
- * Balance per kind, for the tiles above.
- *
- * A kind with no accounts is left out of the map entirely rather than recorded
- * as zero — that absence is what hides its tile and its chip.
- */
-export function totalByKind(
-  rows: readonly { accountKind?: string; balance?: number }[],
-): Record<string, number> {
-  const out: Record<string, number> = {}
-  for (const r of rows) {
-    const kind = r.accountKind || 'savings_bank'
-    out[kind] = (out[kind] ?? 0) + (r.balance ?? 0)
-  }
-  return out
 }
 
 /** The distinct kinds present, for the filter chips. */

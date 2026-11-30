@@ -2032,7 +2032,8 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
           }
 
           if (action === 'addEntry') {
-            const id = crypto.randomUUID()
+            // Time-ordered (UUIDv7), so same-day entries list newest-added first.
+            const id = newClientId()
             const dateStr = typeof body.date === 'string' ? body.date : istIsoDate()
             await db.insert(savings).values({
               id,
