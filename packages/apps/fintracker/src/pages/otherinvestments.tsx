@@ -117,7 +117,14 @@ export function summarizeInvestments(rows: RawOtherInvestmentRow[], txnRows: Raw
       // Expenses aren't part of the price, so only Paid reduces what's due.
       balanceDue: !sold && price !== null ? Math.max(price - paid, 0) : null,
       worth: sold ? 0 : value,
-      gain: sold ? received - invested : value !== null ? value + received - invested : null,
+      // While still paying in installments, the cost is the agreed price, not
+      // just what has been paid so far — otherwise a 50k advance on a 34L plot
+      // read as a 33.5L gain.
+      gain: sold
+        ? received - invested
+        : value !== null
+          ? value + received - ((price !== null ? Math.max(price, paid) : paid) + expenses)
+          : null,
       costPerSqft: area !== null && invested > 0 ? invested / area : null,
       txns: own,
     };

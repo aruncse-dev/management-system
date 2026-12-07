@@ -1,6 +1,7 @@
 import { MNS, CATEGORIES, INCOME_CATS, BUDGET_GLOBAL_MONTH_KEY } from './config'
 import type { Budget, BudgetEntry, OpeningBal, Transaction } from './types'
 import { formatCurrency } from '../../../shared/utils/src/formatters'
+import { isSpendCategory } from '../../../shared/utils/src/expenseCategories'
 
 /** Legacy helper: always formats as INR (used only if something still imports `INR`). */
 export function INR(n: number) {
@@ -183,6 +184,15 @@ export function sumType(rows: Transaction[], type: string) {
   return rows.filter(r => r.t === type).reduce((s, r) => s + r.a, 0)
 }
 
+/**
+ * Real spending: Expense rows minus card-bill payments (`Credit Repayment`).
+ * The card purchases themselves are already Expenses, so counting the bill
+ * payment as well would count the same money twice.
+ */
+export function sumSpend(rows: Transaction[]) {
+  return rows.filter(r => r.t === 'Expense' && isSpendCategory(r.c)).reduce((s, r) => s + r.a, 0)
+}
+
 /** Destination label from legacy transfer `notes` (`→Cash`, `→HDFC Bank · memo`). */
 export function transferNotesDestination(notes: string): string {
   const raw = String(notes || '').trim()
@@ -207,7 +217,9 @@ export function sumOtherCr(rows: Transaction[], informalCreditModeNames: readonl
 }
 
 export function budgetSummary(budget: Budget, cm: Record<string, number>) {
-  const rows = budget.filter(e => e.name.trim())
+  // Card-bill payments are not spending (see `sumSpend`), so they stay out of
+  // the totals; their own row still shows what was paid.
+  const rows = budget.filter(e => e.name.trim() && isSpendCategory(e.name))
   const totalBudget = rows.reduce((s, e) => s + e.amount, 0)
   const totalSpent = rows.reduce((s, e) => s + (cm[e.name] || 0), 0)
   const ovCount = rows.filter(e => (cm[e.name] || 0) > e.amount).length
