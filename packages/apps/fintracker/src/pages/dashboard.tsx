@@ -11,7 +11,7 @@ import {
   Wallet,
 } from 'lucide-react'
 import { useStore } from '../store'
-import { acctFlows, catMap, budgetSummary, monthYearApiKey, sumType } from '../utils'
+import { acctFlows, catMap, budgetSummary, monthYearApiKey, sumType, sumSpend } from '../utils'
 import { budgetAppliesToLabelMonth, cycleDateRange } from '../expenseCycle'
 import { useFormatMoney } from '../hooks/useFormatMoney'
 import { useFintrackerModes } from '../context/FintrackerModesContext'
@@ -249,7 +249,8 @@ export default function Dashboard({ onCategoryClick, onTypeClick, onReminderClic
   // `Income − Expense`, which is the one thing the three KPIs must agree on.
   // Legacy `Savings` rows are still counted as an outflow by the trend endpoint;
   // this page reports the cycle, not the ledger.
-  const exp = sumType(rows, 'Expense')
+  // Spending excludes card-bill payments: the purchases are already Expenses.
+  const exp = sumSpend(rows)
   const net = inc - exp
   const cm = catMap(rows, budget)
   const { totalBudget } = budgetSummary(applicableBudget, cm)

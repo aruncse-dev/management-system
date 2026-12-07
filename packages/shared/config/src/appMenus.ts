@@ -19,7 +19,7 @@ export const FINTRACKER_MENUS: Record<string, { slug: string; label: string }[]>
     { slug: 'savings', label: 'Savings' },
     { slug: 'gold', label: 'Gold' },
   ],
-  Investments: [{ slug: 'investments', label: 'Stocks & Mutual Funds' }],
+  Investments: [{ slug: 'investments', label: 'Investments' }],
   Credit: [
     { slug: 'lending', label: 'Lending' },
     { slug: 'vijaya-amma', label: 'Vijaya Amma' },

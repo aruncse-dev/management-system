@@ -137,7 +137,7 @@ const INVESTMENTS: NavItem[] = [
   {
     id: 'investments',
     icon: <TrendingUp size={18} />,
-    label: 'Stocks & Mutual Funds',
+    label: 'Investments',
     activeFor: ['investments', 'stocks', 'mutualfunds'],
   },
 ]

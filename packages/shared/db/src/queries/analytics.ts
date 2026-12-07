@@ -22,7 +22,7 @@ import { stocks, mutualFunds } from '../schema/portfolio'
 import { cashLoanRepayments, cashLoans, emiLoanRepayments, emiLoans, jewelLoanRepayments, jewelLoans } from '../schema/loans'
 import { subscriptions } from '../schema/subscriptions'
 import { lending } from '../schema/lending'
-import { normalizeToMonthly, nextRenewal, daysUntil } from '@fintracker-vault/utils'
+import { normalizeToMonthly, nextRenewal, daysUntil, isSpendCategory } from '@fintracker-vault/utils'
 import { getInsuranceCommitment } from './insurance'
 import { num, scopeOf, toIsoDate } from './scope'
 
@@ -58,7 +58,7 @@ export async function getIncomeExpenseTrend(
   const keys = ranges.map((r) => r.key)
 
   const rows = await db
-    .select({ monthYear: transactions.monthYear, amount: transactions.amount, type: transactions.type })
+    .select({ monthYear: transactions.monthYear, amount: transactions.amount, type: transactions.type, category: transactions.category })
     .from(transactions)
     .where(and(scopeOf(transactions, orgId), inArray(transactions.monthYear, keys)))
 
@@ -70,7 +70,8 @@ export async function getIncomeExpenseTrend(
       if (String(r.monthYear) !== range.key) continue
       const amt = num(r.amount)
       if (r.type === 'Income') income += amt
-      else if (r.type === 'Expense') expense += amt
+      // Card-bill payments repeat purchases already logged as Expenses.
+      else if (r.type === 'Expense') { if (isSpendCategory(r.category)) expense += amt }
       else if (r.type === 'Savings') sav += amt
       // Transfers move money between own accounts — never income or expense.
     }

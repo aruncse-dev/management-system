@@ -58,7 +58,7 @@ export const MENU_CATALOG_SEED: MenuCatalogSeedRow[] = [
   },
   { id: 'loans', slug: 'loans', label: 'All Loans', icon: 'Layers3', path: '/loans', sectionId: 'credit', sortOrder: 2, appSlugs: ['fintracker'] },
   { id: 'gold', slug: 'gold', label: 'Gold', icon: 'Gem', path: '/gold', sectionId: 'invest', sortOrder: 0, appSlugs: ['fintracker'] },
-  { id: 'investments', slug: 'investments', label: 'Stocks & Mutual Funds', icon: 'TrendingUp', path: '/investments', sectionId: 'invest', sortOrder: 1, appSlugs: ['fintracker'] },
+  { id: 'investments', slug: 'investments', label: 'Investments', icon: 'TrendingUp', path: '/investments', sectionId: 'invest', sortOrder: 1, appSlugs: ['fintracker'] },
   { id: 'stocks', slug: 'stocks', label: 'Stocks', icon: 'LineChart', path: '/stocks', sectionId: 'invest', sortOrder: 2, appSlugs: ['fintracker'] },
   { id: 'mutualfunds', slug: 'mutualfunds', label: 'Mutual funds', icon: 'PieChart', path: '/mutualfunds', sectionId: 'invest', sortOrder: 3, appSlugs: ['fintracker'] },
   { id: 'subscriptions', slug: 'subscriptions', label: 'Subscriptions', icon: 'Repeat2', path: '/subscriptions', sectionId: 'life', sortOrder: 0, appSlugs: ['fintracker'] },

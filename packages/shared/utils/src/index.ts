@@ -8,3 +8,4 @@ export * from './subscriptionCycle';
 export * from './premiumMode';
 export * from './insuranceTypes';
 export * from './quickAdd';
+export * from './expenseCategories';
