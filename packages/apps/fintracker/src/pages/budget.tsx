@@ -35,7 +35,7 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
   // `budget`, so the KPI counted budgets that do not apply to the displayed
   // month — disagreeing both with the rows beneath it and with the dashboard,
   // which has always filtered.
-  const { totalBudget, totalSpent, ovCount, totalOver } = budgetSummary(listed, cm)
+  const { totalBudget, totalSpent, ovCount, totalOver } = budgetSummary(listed, cm, state.fintracker.nonSpendCategories ?? [])
   const [modal, setModal] = useState<ModalState>({ mode: null, id: '', cat: '', val: '', startMonth: null, endMonth: null })
   const [saving, setSaving] = useState(false)
   const [catSheet, setCatSheet] = useState<string | null>(null)

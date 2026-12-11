@@ -49,6 +49,8 @@ export async function getIncomeExpenseTrend(
   db: Db,
   orgId: string | null,
   ranges: CycleRange[],
+  /** Org setting `fintracker.nonSpendCategories`: left out of `expense`. */
+  nonSpendCategories: readonly string[] = [],
 ): Promise<TrendPoint[]> {
   if (ranges.length === 0) return []
   // Bucket by the stored cycle label, not by re-deriving a date window from the
@@ -70,8 +72,7 @@ export async function getIncomeExpenseTrend(
       if (String(r.monthYear) !== range.key) continue
       const amt = num(r.amount)
       if (r.type === 'Income') income += amt
-      // Card-bill payments repeat purchases already logged as Expenses.
-      else if (r.type === 'Expense') { if (isSpendCategory(r.category)) expense += amt }
+      else if (r.type === 'Expense') { if (isSpendCategory(r.category, nonSpendCategories)) expense += amt }
       else if (r.type === 'Savings') sav += amt
       // Transfers move money between own accounts — never income or expense.
     }

@@ -17,6 +17,11 @@ export interface FintrackerPrefs {
     /** Custom only: previous month [anchorDay] → label month [anchorDay − 1]. */
     anchorDay: number
   }
+  /**
+   * Expense categories that move money but are not spending (card-bill
+   * payments, plot payments…). Excluded from spend, budget totals and trends.
+   */
+  nonSpendCategories?: string[]
 }
 
 export const DEFAULT_FINTRACKER_PREFS: FintrackerPrefs = {
@@ -47,7 +52,19 @@ export function parseFintrackerPrefs(raw: unknown): FintrackerPrefs {
   // The upper clamp is 28, not 31: an anchor of 29-31 builds a start date like
   // `2026-02-31` for February, which Postgres rejects and which surfaced as a
   // 500 on the whole month rather than as a settings validation error.
-  return { expenseCycle: { mode, anchorDay } }
+  return { expenseCycle: { mode, anchorDay }, nonSpendCategories: parseCategoryList((ft as Record<string, unknown>).nonSpendCategories) }
+}
+
+function parseCategoryList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const v of raw) {
+    if (typeof v !== 'string') continue
+    const s = v.trim().slice(0, 80)
+    if (s && !out.some((o) => o.toLowerCase() === s.toLowerCase())) out.push(s)
+    if (out.length >= 50) break
+  }
+  return out
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0')

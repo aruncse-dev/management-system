@@ -1700,7 +1700,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
 
         const orgId = scopeOrgId
         const [trend, income, netWorth, committed, loans, budgetRows, accounts, lendingOut] = await Promise.all([
-          getIncomeExpenseTrend(db, orgId, ranges),
+          getIncomeExpenseTrend(db, orgId, ranges, prefs.nonSpendCategories ?? []),
           getDerivedMonthlyIncome(db, orgId, ranges.slice(0, -1)),
           getNetWorth(db, orgId, { goldRatePerGram: goldRate }),
           // Renewal countdowns are in calendar days; count them from India's

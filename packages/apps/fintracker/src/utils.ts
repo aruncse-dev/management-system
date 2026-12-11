@@ -185,12 +185,11 @@ export function sumType(rows: Transaction[], type: string) {
 }
 
 /**
- * Real spending: Expense rows minus card-bill payments (`Credit Repayment`).
- * The card purchases themselves are already Expenses, so counting the bill
- * payment as well would count the same money twice.
+ * Real spending: Expense rows minus the org's non-spend categories
+ * (Settings → Spending), e.g. card-bill payments or plot payments.
  */
-export function sumSpend(rows: Transaction[]) {
-  return rows.filter(r => r.t === 'Expense' && isSpendCategory(r.c)).reduce((s, r) => s + r.a, 0)
+export function sumSpend(rows: Transaction[], nonSpendCategories: readonly string[] = []) {
+  return rows.filter(r => r.t === 'Expense' && isSpendCategory(r.c, nonSpendCategories)).reduce((s, r) => s + r.a, 0)
 }
 
 /** Destination label from legacy transfer `notes` (`→Cash`, `→HDFC Bank · memo`). */
@@ -216,10 +215,10 @@ export function sumOtherCr(rows: Transaction[], informalCreditModeNames: readonl
   return rows.filter(r => informalCreditModeNames.includes(r.m)).reduce((s, r) => s + r.a, 0)
 }
 
-export function budgetSummary(budget: Budget, cm: Record<string, number>) {
-  // Card-bill payments are not spending (see `sumSpend`), so they stay out of
-  // the totals; their own row still shows what was paid.
-  const rows = budget.filter(e => e.name.trim() && isSpendCategory(e.name))
+export function budgetSummary(budget: Budget, cm: Record<string, number>, nonSpendCategories: readonly string[] = []) {
+  // Non-spend categories (see `sumSpend`) stay out of the totals; their own
+  // rows still show what was paid.
+  const rows = budget.filter(e => e.name.trim() && isSpendCategory(e.name, nonSpendCategories))
   const totalBudget = rows.reduce((s, e) => s + e.amount, 0)
   const totalSpent = rows.reduce((s, e) => s + (cm[e.name] || 0), 0)
   const ovCount = rows.filter(e => (cm[e.name] || 0) > e.amount).length
