@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react'
-import { Pencil, Trash2, X as XIcon, AlertTriangle, Package } from 'lucide-react'
+import { Pencil, Trash2, X as XIcon, AlertTriangle, Package, Eye, EyeOff } from 'lucide-react'
 import { useStore } from '../store'
 import { budgetAppliesToLabelMonth, budgetMonthRange } from '../expenseCycle'
 import { catMap, budgetSummary, monthYearApiKey } from '../utils'
@@ -35,7 +35,33 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
   // `budget`, so the KPI counted budgets that do not apply to the displayed
   // month — disagreeing both with the rows beneath it and with the dashboard,
   // which has always filtered.
-  const { totalBudget, totalSpent, ovCount, totalOver } = budgetSummary(listed, cm, state.fintracker.nonSpendCategories ?? [])
+  const nonSpend = state.fintracker.nonSpendCategories ?? []
+  const isNonSpend = (cat: string) => nonSpend.some(c => c.toLowerCase() === cat.trim().toLowerCase())
+  const { totalBudget, totalSpent, ovCount, totalOver } = budgetSummary(listed, cm, nonSpend)
+  const [spendSaving, setSpendSaving] = useState('')
+
+  /**
+   * Per-category "counted as spending" switch. Stored in the org's fintracker
+   * prefs (`nonSpendCategories`); the server merges just this key.
+   */
+  async function toggleSpend(cat: string) {
+    if (spendSaving) return
+    const prev = state.fintracker
+    const next = isNonSpend(cat)
+      ? nonSpend.filter(c => c.toLowerCase() !== cat.trim().toLowerCase())
+      : [...nonSpend, cat.trim()]
+    setSpendSaving(cat)
+    dispatch({ type: 'SET_FINTRACKER', payload: { ...prev, nonSpendCategories: next } })
+    try {
+      await api.saveSettings({ fintracker: { nonSpendCategories: next } })
+      showStatus(next.length > nonSpend.length ? `${cat} no longer counted as spending` : `${cat} counted as spending`)
+    } catch (e) {
+      dispatch({ type: 'SET_FINTRACKER', payload: prev })
+      showStatus(e instanceof Error ? e.message : 'Save failed')
+    } finally {
+      setSpendSaving('')
+    }
+  }
   const [modal, setModal] = useState<ModalState>({ mode: null, id: '', cat: '', val: '', startMonth: null, endMonth: null })
   const [saving, setSaving] = useState(false)
   const [catSheet, setCatSheet] = useState<string | null>(null)
@@ -204,10 +230,23 @@ export default function Budget({ showStatus, onCategoryClick }: Props) {
                   {dateRangeBadge && (
                     <span className="budget-badge near" style={{ fontSize: 10 }}>{dateRangeBadge}</span>
                   )}
+                  {isNonSpend(cat) && (
+                    <span className="budget-badge" style={{ fontSize: 10 }}>Not spending</span>
+                  )}
                 </span>
               }
               right={<div className="budget-row-actions">
                 <span className={badgeClass}>{status}</span>
+                <button
+                  className="icon-btn"
+                  onClick={(e) => { e.stopPropagation(); void toggleSpend(cat) }}
+                  disabled={spendSaving === cat}
+                  aria-pressed={isNonSpend(cat)}
+                  aria-label={isNonSpend(cat) ? `Count ${cat} as spending` : `Don't count ${cat} as spending`}
+                  title={isNonSpend(cat) ? 'Not counted as spending — tap to count it' : 'Counted as spending — tap to exclude'}
+                >
+                  {isNonSpend(cat) ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
                 <button className="icon-btn" onClick={(e) => { e.stopPropagation(); openEdit(id, cat, budg, startMonth ?? null, endMonth ?? null) }} aria-label={`Edit ${cat}`} title={`Edit ${cat}`}><Pencil size={16} /></button>
                 <button className="icon-btn" style={{color:'var(--red)'}} onClick={(e) => { e.stopPropagation(); openDelete(id, cat) }} aria-label={`Delete ${cat}`} title={`Delete ${cat}`}><Trash2 size={16} /></button>
               </div>}
