@@ -44,8 +44,6 @@ import {
   type SettingField,
 } from '../ui';
 import { useFintrackerModes } from '../context/FintrackerModesContext';
-import { useStore } from '../store';
-import { expenseCategoriesWithBudget } from '../utils';
 import {
   MENU_CACHE_UPDATED_EVENT,
   readEnabledIntegrations,
@@ -223,23 +221,6 @@ export default function Settings() {
     expenseCycle: { ...DEFAULT_FINTRACKER_PREFS.expenseCycle },
   }));
   const [fintrackerSaving, setFintrackerSaving] = useState(false);
-  const { state: appState } = useStore();
-  /** Expense categories (static list ∪ budget names ∪ already-chosen ones). */
-  const spendCategoryOptions = useMemo(() => {
-    const chosen = fintrackerDraft.nonSpendCategories ?? [];
-    const all = expenseCategoriesWithBudget(appState.budget);
-    return [...all, ...chosen.filter((c) => !all.some((a) => a.toLowerCase() === c.toLowerCase()))];
-  }, [appState.budget, fintrackerDraft.nonSpendCategories]);
-  function toggleNonSpend(cat: string) {
-    setFintrackerDraft((prev) => {
-      const cur = prev.nonSpendCategories ?? [];
-      const has = cur.some((c) => c.toLowerCase() === cat.toLowerCase());
-      return {
-        ...prev,
-        nonSpendCategories: has ? cur.filter((c) => c.toLowerCase() !== cat.toLowerCase()) : [...cur, cat],
-      };
-    });
-  }
   const [settingsDraft, setSettingsDraft] = useState<{ currency?: 'INR' | 'USD' | 'AED'; roundOff?: boolean }>({
     currency: 'INR',
     roundOff: true,
@@ -890,29 +871,6 @@ export default function Settings() {
                         }
                       })()}
                     </p>
-                    <p className="settings-billing-hint">
-                      <strong style={{ color: 'var(--text)' }}>Not counted as spending</strong> — expenses in these
-                      categories still reduce the account balance, but are left out of spending, budget totals and
-                      trends (e.g. card-bill payments, plot payments).
-                    </p>
-                    <div className="ui-kit-filter-row" role="group" aria-label="Categories not counted as spending">
-                      {spendCategoryOptions.map((cat) => {
-                        const on = (fintrackerDraft.nonSpendCategories ?? []).some(
-                          (c) => c.toLowerCase() === cat.toLowerCase(),
-                        );
-                        return (
-                          <button
-                            key={cat}
-                            type="button"
-                            className={`ui-kit-filter-pill${on ? ' ui-kit-filter-pill--active' : ''}`}
-                            aria-pressed={on}
-                            onClick={() => toggleNonSpend(cat)}
-                          >
-                            {cat}
-                          </button>
-                        );
-                      })}
-                    </div>
                     <button
                       type="button"
                       className="ui-kit-btn ui-kit-btn--solid ui-kit-btn-inline settings-action-btn settings-general-save-btn"
