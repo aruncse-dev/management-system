@@ -211,8 +211,10 @@ export default function Dashboard({ onCategoryClick, onTypeClick, onReminderClic
       counts[name] = 0
     }
     for (const r of rows) {
+      // Charged on the card: purchases and money moved out of it. A credit
+      // on the card (cashback, refund) lowers what is owed, so it subtracts.
       if (r.m in totals) {
-        totals[r.m] += r.a
+        totals[r.m] += r.t === 'Income' ? -r.a : r.a
         counts[r.m] += 1
       }
     }
