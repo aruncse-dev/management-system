@@ -63,9 +63,11 @@ function looksLikeUndefinedRelation(msg: string): boolean {
 }
 
 /**
- * Prefer real driver/Postgres text. Append hints only for missing relation/column — never replace the message.
+ * Development only: prefer real driver/Postgres text. Append hints only for missing relation/column — never replace the message.
  */
 export function dbApiErrorMessage(e: unknown): string {
+  // Production: never send driver text or schema names to the browser (callers log the error).
+  if (process.env.NODE_ENV === 'production') return 'Server error — please try again.'
   const msg = errorMessageChain(e)
   const base = msg || 'Internal error'
   const code = pgCodeFromChain(e)

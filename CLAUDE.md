@@ -83,7 +83,7 @@ Each app exposes one Next.js API route at `src/pages/api/index.ts`. That file re
 - `handleGoogleAuthPost` — verifies Google JWT via JWKS, then calls `verifyProvisionedGoogleUser` (checks `users` table; rejects suspended accounts) and `applyDefaultOrgToSession` (sets `session.activeOrgId`).
 - `handleVerifyPinPost` — PIN-based auth for local/admin login; resolves email from `PIN_SESSION_EMAIL` env or first platform admin in DB.
 
-Session cookies are per-app: `ft_session_fintracker`, `ft_session_vault`, `ft_session_staff`. Access is DB-driven — a user must have an `active` row in the `users` table (no hardcoded email allowlist for fintracker; vault/staff use `VITE_ALLOWED_EMAILS`).
+Session cookies are per-app: `ft_session_fintracker`, `ft_session_vault`, `ft_session_staff`. Access is DB-driven — a user must have an `active` row in the `users` table. There is no email allowlist; `VITE_ALLOWED_EMAILS` is no longer read and is never sent to the browser.
 
 ### Org and menu system
 
@@ -110,7 +110,7 @@ See `ai/docs/migrations.md` for step-by-step workflow. Schema files: `packages/s
 
 ## Environment Variables
 
-Minimum per app: `SESSION_SECRET` (32+ chars), `DATABASE_URL` (Neon Postgres), `VITE_GOOGLE_CLIENT_ID`, `VITE_ALLOWED_EMAILS` (vault/staff).
+Minimum per app: `SESSION_SECRET` (32+ chars), `DATABASE_URL` (Neon Postgres), `VITE_GOOGLE_CLIENT_ID`.
 
 Merge order: repo `.env` → `.env.local` → `web/.env` → `packages/apps/<app>/.env.local` → shell/Vercel env.
 

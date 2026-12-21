@@ -28,7 +28,6 @@ All apps share UI/components via a pnpm monorepo. Frontend + API deploy to **Ver
    - **`SESSION_SECRET`** — 32+ random characters (e.g. `openssl rand -base64 32`)
    - **`VITE_GOOGLE_CLIENT_ID`** — OAuth Web client ID (see `.cursor/rules/google-oauth-env.mdc`)
    - **`DATABASE_URL`** — Neon Postgres URL (`postgresql://...`)
-   - **`VITE_ALLOWED_EMAILS`** — comma-separated emails allowed to sign in (vault/staff still use this in `next.config`; fintracker auth is DB-aware but allowlist remains useful for other apps)
 
    Optional: repo root **`.env.local`** or **`.env`** for shared keys (see merge order in `CLAUDE.md`). Same variables can be set per app under `packages/apps/<app>/.env.local`.
 
@@ -61,7 +60,7 @@ pnpm dev:vault    # http://localhost:3001
 pnpm dev:staff    # http://localhost:3002
 ```
 
-Create **`packages/apps/<app>/.env.local`** for each app you run (gitignored). Set **`SESSION_SECRET`**, **`VITE_GOOGLE_CLIENT_ID`**, **`DATABASE_URL`**, and **`VITE_ALLOWED_EMAILS`** as needed.
+Create **`packages/apps/<app>/.env.local`** for each app you run (gitignored). Set **`SESSION_SECRET`**, **`VITE_GOOGLE_CLIENT_ID`**, and **`DATABASE_URL`**.
 
 ### Env naming (trimmed)
 
@@ -69,7 +68,6 @@ Create **`packages/apps/<app>/.env.local`** for each app you run (gitignored). S
 |----------|--------|---------|
 | `SESSION_SECRET` | Server | Iron-session cookie encryption |
 | `VITE_GOOGLE_CLIENT_ID` / `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Client + server | Google Sign-In (mirrored in `next.config`) |
-| `VITE_ALLOWED_EMAILS` / `ALLOWED_EMAILS` | Server (+ client mirror in vault/staff) | Sign-in allowlist where enforced |
 | `DATABASE_URL` | Server only | Neon connection string |
 | `NEXT_PUBLIC_API_URL` | Client | API base path; default **`/api`** (only set if API is on another origin) |
 | `APP_PASSWORD` | Server | Optional PIN (`POST /api/auth/verify-pin`) |
@@ -159,7 +157,7 @@ Both apps deploy to Vercel automatically on push to `main`.
 3. Add environment variables in Vercel project settings:
    - `VITE_GOOGLE_CLIENT_ID`
    - `DATABASE_URL`
-   - `VITE_ALLOWED_EMAILS`
+   - `SESSION_SECRET`
 4. Enable corepack: Set `ENABLE_EXPERIMENTAL_COREPACK=1`
 
    Platform admins are **`users.role = 'admin'`** in Neon, not an env variable.

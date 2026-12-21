@@ -112,7 +112,6 @@ See `ai/docs/schema-diagram.md` for ERD with relationships.
 - `SESSION_SECRET` — 32+ char random; encrypts iron-session cookie
 - `DATABASE_URL` — Neon Postgres connection
 - `VITE_GOOGLE_CLIENT_ID` — Google OAuth client ID
-- `VITE_ALLOWED_EMAILS` — (vault/staff only) comma-separated allowlist
 
 **Merge order:**
 ```

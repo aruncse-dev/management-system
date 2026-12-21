@@ -22,15 +22,9 @@ repo .env
 
 Set `VITE_GOOGLE_CLIENT_ID` in repo `.env` or `.env.local` to share across all apps.
 
-## Allowlist (optional)
+## Allowlist (removed)
 
-Comma-separated list of allowed Google emails for vault/staff:
-
-- `VITE_ALLOWED_EMAILS`
-- `NEXT_PUBLIC_ALLOWED_EMAILS`
-- `ALLOWED_EMAILS`
-
-Checked server-side in `POST /api/auth/google` — not exposed to the client bundle.
+There is no email allowlist. Who can sign in is decided by the `users` table (`status = 'active'`). `VITE_ALLOWED_EMAILS` / `NEXT_PUBLIC_ALLOWED_EMAILS` / `ALLOWED_EMAILS` are no longer read; do not add them to `next.config.js` `env` (that would bake the list into the browser bundle).
 
 ## Required server-side vars
 
