@@ -43,6 +43,10 @@ export function defaultIsPublicPath(pathname: string): boolean {
   // Static page that only reads this device's own launch log; it must open
   // even when the session or the app itself is the thing that is stuck.
   if (pathname === '/launch-log.html') return true
+  // Static files by extension — never under /api, where a dynamic route
+  // (e.g. admin's /api/admin/users/[email]) would otherwise skip this check
+  // for `…/x.json`.
+  if (pathname.startsWith('/api/')) return false
   if (/\.(svg|png|jpg|jpeg|gif|webp|ico|json|txt|webmanifest)$/i.test(pathname)) return true
   return false
 }
@@ -153,12 +157,18 @@ export function createFtMiddleware(options: CreateFtMiddlewareOptions) {
     try {
       sessionOpts = getSessionOptions()
     } catch {
-      if (process.env.NODE_ENV === 'development') {
-        // eslint-disable-next-line no-console
-        console.error('[@fintracker-vault/auth] SESSION_SECRET missing or shorter than 32 characters.')
-        if (pathnameRaw.startsWith('/api/')) {
-          return NextResponse.json({ ok: false, error: SESSION_SETUP_MESSAGE }, { status: 503 })
-        }
+      // eslint-disable-next-line no-console
+      console.error('[@fintracker-vault/auth] SESSION_SECRET missing or shorter than 32 characters.')
+      // Fail closed: no API call goes through without a session check. (It used
+      // to pass straight on in production and rely on each handler throwing.)
+      if (pathnameRaw === '/api' || pathnameRaw.startsWith('/api/')) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: process.env.NODE_ENV === 'development' ? SESSION_SETUP_MESSAGE : 'Server auth is not configured.',
+          },
+          { status: 503 },
+        )
       }
       return NextResponse.next()
     }

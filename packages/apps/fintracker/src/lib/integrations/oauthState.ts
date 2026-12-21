@@ -13,6 +13,12 @@ function stateSecret(): string {
 export type IntegrationOAuthState = {
   orgId: string
   provider: string
+  /**
+   * Who started the connect. The callback only accepts the state in that same
+   * person's session, so a state (or a half-finished authorize link) handed to
+   * someone else cannot attach the sender's broker account to their org.
+   */
+  email: string
   exp: number
 }
 
@@ -36,7 +42,7 @@ export function verifyIntegrationOAuthState(raw: string): IntegrationOAuthState 
   }
   try {
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as IntegrationOAuthState
-    if (!payload.orgId || !payload.provider || typeof payload.exp !== 'number') return null
+    if (!payload.orgId || !payload.provider || !payload.email || typeof payload.exp !== 'number') return null
     if (payload.exp < Date.now()) return null
     return payload
   } catch {
@@ -44,6 +50,6 @@ export function verifyIntegrationOAuthState(raw: string): IntegrationOAuthState 
   }
 }
 
-export function newIntegrationOAuthState(orgId: string, provider: string): IntegrationOAuthState {
-  return { orgId, provider, exp: Date.now() + STATE_TTL_MS }
+export function newIntegrationOAuthState(orgId: string, provider: string, email: string): IntegrationOAuthState {
+  return { orgId, provider, email: email.trim().toLowerCase(), exp: Date.now() + STATE_TTL_MS }
 }

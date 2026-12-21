@@ -1,10 +1,8 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
-import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { getIronSession } from 'iron-session'
+import { verifyGoogleIdToken } from './next-handlers'
 import type { FtAdminSessionData } from './session'
 import type { GetFtSessionOptions } from './session'
-
-const JWKS = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'))
 
 type AdminGoogleHooks = {
   onVerified: (args: { email: string; displayName?: string }) => Promise<
@@ -39,32 +37,13 @@ export async function handleAdminGoogleAuthPost(
     return res.status(400).json({ ok: false, error: 'Missing credential' })
   }
 
-  const clientId = String(
-    process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
-      process.env.VITE_GOOGLE_CLIENT_ID ||
-      process.env.GOOGLE_CLIENT_ID ||
-      '',
-  ).trim()
-  if (!clientId) {
-    return res.status(500).json({ ok: false, error: 'Google client ID not configured' })
+  // Same checks as every other sign-in (signature, issuer, audience, age,
+  // verified email): this handler used to carry its own weaker copy.
+  const verified = await verifyGoogleIdToken(credential)
+  if (!verified.ok) {
+    return res.status(verified.status).json({ ok: false, error: verified.error })
   }
-
-  let email = ''
-  try {
-    const { payload } = await jwtVerify(credential, JWKS, {
-      issuer: 'https://accounts.google.com',
-      audience: clientId,
-    })
-    email = String(payload.email || '')
-      .trim()
-      .toLowerCase()
-  } catch {
-    return res.status(401).json({ ok: false, error: 'Invalid token' })
-  }
-
-  if (!email) {
-    return res.status(401).json({ ok: false, error: 'No email in token' })
-  }
+  const email = verified.email
 
   const displayName =
     typeof (body as { displayName?: unknown }).displayName === 'string'
@@ -132,6 +111,5 @@ export async function handleAdminLogoutPost(
 
   const session = await getIronSession<FtAdminSessionData>(req, res, sessionOptions)
   session.destroy()
-  await session.save()
   return res.status(200).json({ ok: true })
 }

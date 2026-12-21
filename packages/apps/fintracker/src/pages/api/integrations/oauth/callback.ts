@@ -25,7 +25,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   const orgId = await requireOrgIdForIntegrations(session.email, session.activeOrgId)
-  if (!orgId || orgId !== state.orgId) {
+  if (!orgId || orgId !== state.orgId || state.email !== session.email.trim().toLowerCase()) {
     return res.redirect(302, '/settings?integration_error=1')
   }
 
