@@ -55,7 +55,8 @@
     "release:tag:push": "node packages/tools/scripts/release-tag.mjs --push",
     "release:notes:preview": "node packages/tools/scripts/release-notes-preview.mjs",
     "pwa:sync": "for a in fintracker vault staff; do cp packages/shared/config/pwa/sw.js packages/shared/config/pwa/launch-log.html packages/apps/$a/public/; done",
-    "check:secrets": "node scripts/check-secrets.mjs"
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "check:supply-chain": "node scripts/check-actions-pinned.mjs && node scripts/check-lockfile.mjs"
   },
   "devDependencies": {
     "prettier": "^3.0.0",
