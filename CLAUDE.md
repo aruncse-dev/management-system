@@ -52,7 +52,7 @@ pnpm db:check:admin
 
 ### Monorepo layout
 
-Turborepo + pnpm workspaces. Four Next.js 14 (pages router) apps share a set of published-but-local packages.
+Turborepo + pnpm workspaces. Four Next.js 15 (pages router, React 18) apps share a set of published-but-local packages.
 
 ```
 packages/
