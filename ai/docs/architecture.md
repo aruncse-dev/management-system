@@ -2,7 +2,7 @@
 
 ## Monorepo structure
 
-Turborepo + pnpm workspaces. Three main Next.js 14 (pages router) applications share a set of published-but-local packages.
+Turborepo + pnpm workspaces. Three main Next.js 15 (pages router) applications share a set of published-but-local packages.
 
 ```
 packages/

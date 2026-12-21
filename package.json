@@ -55,12 +55,13 @@
     "release:tag:push": "node packages/tools/scripts/release-tag.mjs --push",
     "release:notes:preview": "node packages/tools/scripts/release-notes-preview.mjs",
     "pwa:sync": "for a in fintracker vault staff; do cp packages/shared/config/pwa/sw.js packages/shared/config/pwa/launch-log.html packages/apps/$a/public/; done",
-    "check:secrets": "node scripts/check-secrets.mjs"
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "check:supply-chain": "node scripts/check-actions-pinned.mjs && node scripts/check-lockfile.mjs"
   },
   "devDependencies": {
     "prettier": "^3.0.0",
     "eslint": "^8.50.0",
-    "eslint-config-next": "^14.0.0",
+    "eslint-config-next": "15.5.31",
     "turbo": "^1.10.0",
     "typescript": "^5.2.0",
     "@types/node": "^20.0.0",
@@ -71,5 +72,10 @@
   "engines": {
     "node": ">=18.0.0"
   },
-  "packageManager": "pnpm@10.0.0"
+  "packageManager": "pnpm@10.0.0",
+  "pnpm": {
+    "overrides": {
+      "next>postcss": "8.5.35"
+    }
+  }
 }

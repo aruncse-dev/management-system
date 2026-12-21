@@ -61,9 +61,23 @@ Consumers import from `dist/` — stale builds cause silent runtime errors.
 
 1. Copy `next.config.js` from an existing app — especially `getGoogleAuthEnv(__dirname)` and `transpilePackages`
 2. List every `@fintracker-vault/*` package consumed in `transpilePackages`
-3. Mirror `experimental.outputFileTracingRoot` from existing apps
-4. Create `middleware.ts` using `createFtMiddleware()` from `@fintracker-vault/auth/middleware`
+3. Mirror the top-level `outputFileTracingRoot` from existing apps (Next 15 moved it out of `experimental`)
+4. Create `middleware.ts` using `createFtMiddleware()` from `@fintracker-vault/auth/middleware`, with a literal `config.matcher` copied from an existing app (Next 15 fails the build on a spread or imported matcher)
 5. Add a `dev:<app>` script to root `package.json`
+
+---
+
+## Dependency versions and overrides
+
+Versions touched by the Dec 2026 security upgrade are pinned exactly (no `^`/`~`): `next`, `eslint-config-next`, `drizzle-orm`, `drizzle-kit`, `postcss`, `@modelcontextprotocol/sdk`, `zod`. Keep `next` identical across all apps and `@fintracker-vault/auth`.
+
+Root `package.json` → `pnpm.overrides` (keep this list short; drop an entry once upstream ships the fix):
+
+| Override | Why |
+|---|---|
+| `next>postcss: 8.5.35` | Next 15.5.x pins `postcss@8.4.31`, which is affected by GHSA-6g55-p6wh-862q and GHSA-r28c-9q8g-f849 (high), GHSA-qx2v-qp2m-jg93 and GHSA-fxqj-rqcc-2cmp (moderate), and pulls `nanoid` < 3.3.18 (GHSA-xwg4-73v4-xw9w, GHSA-28wg-ghj8-5hjv, GHSA-2v37-7h3g-55p8) and `source-map-js` < 1.2.2 (GHSA-68fv-2mgg-jv7q). 8.5.x is a drop-in minor; Next only uses it at build time. |
+
+Check with `pnpm audit --prod` after any dependency change.
 
 ---
 

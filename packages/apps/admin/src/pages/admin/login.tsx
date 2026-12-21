@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react'
 import type { CredentialResponse } from '@react-oauth/google'
 import { GoogleAuthCard, GoogleSignInButton } from '@fintracker-vault/ui'
 import { getClientAuthEnv } from '../../clientAuthEnv'
+import { safeNextPath } from '../../lib/safeNextPath'
 
 export default function AdminLoginPage() {
   const router = useRouter()
@@ -11,8 +12,7 @@ export default function AdminLoginPage() {
   const [error, setError] = useState('')
 
   const goNext = useCallback(() => {
-    const next = typeof router.query.next === 'string' ? router.query.next : '/admin/orgs'
-    void router.replace(next.startsWith('/') ? next : '/admin/orgs')
+    void router.replace(safeNextPath(router.query.next, '/admin/orgs'))
   }, [router])
 
   const handleGoogle = async (resp: CredentialResponse) => {

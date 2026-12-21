@@ -1,6 +1,11 @@
 # Publishes or updates a GitHub Release when a date tag vYYYYMMDD is pushed.
 # Release notes = GitHub-generated changelog from previous date tag → this tag.
 # Same UTC day: pnpm release:tag --push moves the tag to HEAD and regenerates notes.
+#
+# Hardening: actions pinned to full commit SHAs (Dependabot keeps them current),
+# no workflow-wide permissions, the job gets only `contents: write`, the checkout
+# token is not persisted, and step outputs reach the shell through env, never
+# `${{ }}` inside `run:`.
 name: Release
 
 on:
@@ -8,22 +13,30 @@ on:
     tags:
       - 'v20[0-9][0-9][0-9][0-9][0-9][0-9]'
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   github-release:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Resolve previous release tag
         id: prev
         run: |
+          set -euo pipefail
           CURRENT="${GITHUB_REF_NAME}"
+          if ! [[ "$CURRENT" =~ ^v20[0-9]{6}$ ]]; then
+            echo "Unexpected tag name" >&2
+            exit 1
+          fi
           PREV=$(git tag -l 'v20[0-9][0-9][0-9][0-9][0-9][0-9]' --sort=-creatordate | grep -v "^${CURRENT}$" | head -1 || true)
           echo "current=${CURRENT}" >> "$GITHUB_OUTPUT"
           echo "previous=${PREV}" >> "$GITHUB_OUTPUT"
@@ -37,16 +50,18 @@ jobs:
         id: notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_TAG: ${{ steps.prev.outputs.current }}
+          PREVIOUS_TAG: ${{ steps.prev.outputs.previous }}
         run: |
           set -euo pipefail
           ARGS=(
             --method POST
             "/repos/${GITHUB_REPOSITORY}/releases/generate-notes"
-            -f "tag_name=${{ steps.prev.outputs.current }}"
+            -f "tag_name=${CURRENT_TAG}"
             -f "target_commitish=${GITHUB_SHA}"
           )
-          if [ -n "${{ steps.prev.outputs.previous }}" ]; then
-            ARGS+=(-f "previous_tag_name=${{ steps.prev.outputs.previous }}")
+          if [ -n "${PREVIOUS_TAG}" ]; then
+            ARGS+=(-f "previous_tag_name=${PREVIOUS_TAG}")
           fi
           gh api "${ARGS[@]}" --jq .body > release-notes.md
           echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"
@@ -54,7 +69,7 @@ jobs:
           head -40 release-notes.md || true
 
       - name: Create or update GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}

@@ -1,5 +1,6 @@
 const path = require('path')
 const { getGoogleAuthEnv } = require('../resolve-google-env.cjs')
+const { securityHeaders } = require('../../shared/config/securityHeaders.cjs')
 
 const { googleClientId: resolvedGoogleClientId } = getGoogleAuthEnv(__dirname)
 
@@ -18,11 +19,12 @@ for (const [k, v] of Object.entries(clientEnv)) {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  swcMinify: true,
-  experimental: {
-    outputFileTracingRoot: path.join(__dirname, '../../..'),
-  },
+  outputFileTracingRoot: path.join(__dirname, '../../..'),
   env: clientEnv,
+  async headers() {
+    // CSP and the other security headers, on every route.
+    return securityHeaders({ appDir: __dirname })
+  },
   transpilePackages: [
     '@fintracker-vault/auth',
     '@fintracker-vault/db',
