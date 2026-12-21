@@ -192,4 +192,5 @@ export function createFtMiddleware(options: CreateFtMiddlewareOptions) {
   }
 }
 
-export const FT_MIDDLEWARE_MATCHER = ['/((?!_next/static|_next/image|favicon.ico).*)'] as const
+// Each app's `src/middleware.ts` declares its own literal `config.matcher`:
+// Next 15 rejects a matcher built from an imported constant.
