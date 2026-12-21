@@ -41,7 +41,7 @@ Passes through: `/`, `/api/auth/*`, static assets. All other routes require an a
 2. `handleGoogleAuthPost` verifies JWT via JWKS, calls `verifyProvisionedGoogleUser` (checks `users` table, rejects suspended), calls `applyDefaultOrgToSession`
 3. Session set with `user.email` and `activeOrgId`
 
-User must have an `active` row in the `users` table — no hardcoded allowlists for fintracker. Vault/staff also check `VITE_ALLOWED_EMAILS`.
+User must have an `active` row in the `users` table — no hardcoded allowlists for fintracker.
 
 ### PIN auth (admin, local dev)
 1. `POST /api/auth/verify-pin` → `handleVerifyPinPost`

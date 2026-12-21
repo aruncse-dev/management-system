@@ -75,6 +75,7 @@ import {
   syncOrgPortfolioFromIntegrations,
   syncOrgStocksFromIntegrations,
 } from './integrations'
+import { publicError } from './publicError'
 
 const BUDGET_SCOPE_KEY = '__global__'
 
@@ -909,7 +910,8 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
   try {
     db = getDb()
   } catch (e) {
-    return fail(res, 500, e instanceof Error ? e.message : 'Database unavailable', traceId)
+    console.error('[fintracker /api] database unavailable', traceId, e)
+    return fail(res, 500, publicError(e, 'Database unavailable — try again in a moment.'), traceId)
   }
 
   const emailRaw = session.email
@@ -1898,7 +1900,8 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
           if (code === 'TOKEN_EXPIRED' || code === 'REAUTH_REQUIRED') {
             return fail(res, 401, code, traceId)
           }
-          return fail(res, 502, e instanceof Error ? e.message : 'Sync failed', traceId)
+          console.error('[fintracker /api] sync failed', traceId, e)
+          return fail(res, 502, publicError(e, 'Sync failed — try again, or reconnect in Settings → Integrations.'), traceId)
         }
       }
 
@@ -1913,7 +1916,8 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
           if (code === 'TOKEN_EXPIRED' || code === 'REAUTH_REQUIRED') {
             return fail(res, 401, code, traceId)
           }
-          return fail(res, 502, e instanceof Error ? e.message : 'Sync failed', traceId)
+          console.error('[fintracker /api] sync failed', traceId, e)
+          return fail(res, 502, publicError(e, 'Sync failed — try again, or reconnect in Settings → Integrations.'), traceId)
         }
       }
 
@@ -1928,7 +1932,8 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
           if (code === 'TOKEN_EXPIRED' || code === 'REAUTH_REQUIRED') {
             return fail(res, 401, code, traceId)
           }
-          return fail(res, 502, e instanceof Error ? e.message : 'Sync failed', traceId)
+          console.error('[fintracker /api] sync failed', traceId, e)
+          return fail(res, 502, publicError(e, 'Sync failed — try again, or reconnect in Settings → Integrations.'), traceId)
         }
       }
 
@@ -3397,7 +3402,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
     res.setHeader('Allow', 'GET, POST')
     return fail(res, 405, 'Method not allowed', traceId)
   } catch (e) {
-    console.error('[fintracker /api]', e)
-    return fail(res, 500, e instanceof Error ? e.message : 'Server error', traceId)
+    console.error('[fintracker /api]', traceId, e)
+    return fail(res, 500, publicError(e, 'Server error — please try again.'), traceId)
   }
 }

@@ -12,8 +12,7 @@ const BUILD_TIME = new Date().toISOString()
 const { getGoogleAuthEnv } = require('../resolve-google-env.cjs')
 const { securityHeaders } = require('../../shared/config/securityHeaders.cjs')
 
-const { googleClientId: resolvedGoogleClientId, allowedEmails: resolvedAllowedEmails } =
-  getGoogleAuthEnv(__dirname)
+const { googleClientId: resolvedGoogleClientId } = getGoogleAuthEnv(__dirname)
 
 const clientEnv = {
   NEXT_PUBLIC_BUILD_SHA: BUILD_SHA,
@@ -21,8 +20,6 @@ const clientEnv = {
   NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL || '/api',
   VITE_GOOGLE_CLIENT_ID: resolvedGoogleClientId,
   NEXT_PUBLIC_GOOGLE_CLIENT_ID: resolvedGoogleClientId,
-  VITE_ALLOWED_EMAILS: resolvedAllowedEmails,
-  NEXT_PUBLIC_ALLOWED_EMAILS: resolvedAllowedEmails,
 }
 
 for (const [k, v] of Object.entries(clientEnv)) {

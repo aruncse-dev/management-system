@@ -558,7 +558,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return fail(res, 400, `Unknown action: ${action}`, traceId)
   } catch (e) {
     console.error('[staff /api]', traceId, e)
-    return fail(res, 500, e instanceof Error ? e.message : 'Server error', traceId)
+    // The real error stays in the server log; the browser gets a generic line in production.
+    const detail = process.env.NODE_ENV !== 'production' && e instanceof Error ? e.message : ''
+    return fail(res, 500, detail || 'Server error — please try again.', traceId)
   }
 }
 
