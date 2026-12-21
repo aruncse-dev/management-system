@@ -61,3 +61,10 @@ gas/.deployment-id
 
 # Written by next.config.js at build time (deploy stamp)
 packages/apps/*/public/version.json
+
+# Credentials — never commit (repo is public). Keep secrets in Vercel env only.
+*.pem
+*.p12
+*.key
+service-account*.json
+*-credentials.json

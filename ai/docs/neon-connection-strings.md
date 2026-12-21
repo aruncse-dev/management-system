@@ -16,9 +16,9 @@ Copying the pooled connection from Neon's dashboard and using it locally causes 
 postgresql://neondb_owner:PASSWORD@PROJECT-pooler.REGION.neon.tech/neondb?sslmode=require&channel_binding=require
 ```
 
-Example:
+Example (shape only — never commit a real password; copy the real string from the Neon console → Connect):
 ```
-postgresql://neondb_owner:npg_sUfcRy4ukn3l@ep-young-morning-apw5igb4-pooler.c-7.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+postgresql://neondb_owner:<password>@ep-xxxx-pooler.<region>.aws.neon.tech/neondb?sslmode=require&channel_binding=require
 ```
 
 ### Direct (Local Development) ✅
@@ -26,9 +26,9 @@ postgresql://neondb_owner:npg_sUfcRy4ukn3l@ep-young-morning-apw5igb4-pooler.c-7.
 postgresql://neondb_owner:PASSWORD@PROJECT.REGION.neon.tech/neondb?sslmode=require&channel_binding=require
 ```
 
-Example:
+Example (shape only — never commit a real password; copy the real string from the Neon console → Connect):
 ```
-postgresql://neondb_owner:npg_sUfcRy4ukn3l@ep-young-morning-apw5igb4.c-7.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+postgresql://neondb_owner:<password>@ep-xxxx.<region>.aws.neon.tech/neondb?sslmode=require&channel_binding=require
 ```
 
 **Key differences:**
