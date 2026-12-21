@@ -18,7 +18,7 @@
     "@fintracker-vault/types": "workspace:*",
     "@fintracker-vault/ui": "workspace:*",
     "@fintracker-vault/utils": "workspace:*",
-    "@react-oauth/google": "^0.12.1",
+    "@react-oauth/google": "^0.13.5",
     "next": "15.5.31",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
@@ -27,7 +27,7 @@
     "@types/node": "^20.0.0",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
-    "autoprefixer": "^10.4.0",
+    "autoprefixer": "^10.7.1",
     "eslint": "^8.50.0",
     "eslint-config-next": "15.5.31",
     "postcss": "8.5.35",
