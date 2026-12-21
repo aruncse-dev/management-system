@@ -41,7 +41,7 @@ Output example: `rZ8n7QxPvL2mK9bDf3xJwEsRh5cV6aYnU1pWqJ0tMz4=`
 Set on **every** app that reads/writes encrypted columns (fintracker, admin, vault):
 
 ```env
-FIELD_ENCRYPTION_KEY=rZ8n7QxPvL2mK9bDf3xJwEsRh5cV6aYnU1pWqJ0tMz4=
+FIELD_ENCRYPTION_KEY=<base64 32-byte key: openssl rand -base64 32 — set only in Vercel env, never commit>
 FIELD_ENCRYPTION_KEY_ID=1
 ```
 
