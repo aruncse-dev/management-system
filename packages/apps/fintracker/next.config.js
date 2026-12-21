@@ -10,6 +10,7 @@ const { PHASE_PRODUCTION_BUILD } = require('next/constants')
 const BUILD_SHA = String(process.env.VERCEL_GIT_COMMIT_SHA || 'local').slice(0, 7)
 const BUILD_TIME = new Date().toISOString()
 const { getGoogleAuthEnv } = require('../resolve-google-env.cjs')
+const { securityHeaders } = require('../../shared/config/securityHeaders.cjs')
 
 const { googleClientId: resolvedGoogleClientId } = getGoogleAuthEnv(__dirname)
 
@@ -59,6 +60,8 @@ const nextConfig = {
         source: '/manifest.json',
         headers: [{ key: 'Cache-Control', value: 'public, max-age=3600' }],
       },
+      // CSP and the other security headers, on every route.
+      ...securityHeaders({ appDir: __dirname, inlineScripts: true }),
     ]
   },
   transpilePackages: [
