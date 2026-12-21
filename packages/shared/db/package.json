@@ -19,10 +19,10 @@
     "@fintracker-vault/utils": "workspace:*",
     "@neondatabase/serverless": "^0.10.4",
     "drizzle-orm": "0.45.4",
-    "pg": "^8.21.0"
+    "pg": "^8.23.1"
   },
   "devDependencies": {
-    "@types/pg": "^8.20.0",
+    "@types/pg": "^8.23.1",
     "drizzle-kit": "0.31.11",
     "typescript": "^5.9.3"
   }
