@@ -61,7 +61,7 @@
   "devDependencies": {
     "prettier": "^3.0.0",
     "eslint": "^8.50.0",
-    "eslint-config-next": "^14.0.0",
+    "eslint-config-next": "15.5.31",
     "turbo": "^1.10.0",
     "typescript": "^5.2.0",
     "@types/node": "^20.0.0",
@@ -72,5 +72,10 @@
   "engines": {
     "node": ">=18.0.0"
   },
-  "packageManager": "pnpm@10.0.0"
+  "packageManager": "pnpm@10.0.0",
+  "pnpm": {
+    "overrides": {
+      "next>postcss": "8.5.35"
+    }
+  }
 }

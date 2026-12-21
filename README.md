@@ -1,6 +1,6 @@
 # FinTracker & Vault
 
-Three apps in a monorepo built with **Next.js 14** and shared packages, now migrating to **Neon Postgres + Next.js API** backend.
+Three apps in a monorepo built with **Next.js 15** and shared packages, now migrating to **Neon Postgres + Next.js API** backend.
 
 - **FinTracker** — Financial tracking: monthly expenses, gold, investments, loans, savings
 - **Vault** — Secure storage: insurance, passwords, documents
@@ -94,7 +94,7 @@ pnpm dev:fresh        # kill ports, clear caches, then dev:all
 ## Architecture
 
 ```
-Frontend (Next.js 14, Vercel)
+Frontend (Next.js 15, Vercel)
     ├── fintracker/   (pages router, port 3000)
     ├── vault/        (pages router, port 3001)
     └── staff/        (pages router, port 3002)
@@ -118,7 +118,7 @@ Backend (Next.js API + Neon Postgres)
 
 | Component | Tech |
 |-----------|------|
-| Frontend Apps | Next.js 14 (pages router) |
+| Frontend Apps | Next.js 15 (pages router) |
 | UI Components | React 18 + Tailwind CSS |
 | Shared Packages | TypeScript, tsup |
 | Build Tool | Turborepo (monorepo orchestration) |

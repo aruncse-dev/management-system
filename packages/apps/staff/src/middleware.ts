@@ -1,10 +1,13 @@
-import { createFtMiddleware, FT_MIDDLEWARE_MATCHER } from '@fintracker-vault/auth/middleware'
+import { createFtMiddleware } from '@fintracker-vault/auth/middleware'
 import { getSessionOptions } from './lib/session'
 
 export const middleware = createFtMiddleware({
   getSessionOptions,
 })
 
+// Must be a literal: Next 15 statically reads `config` and fails the build on a
+// spread or an imported constant (Next 14 silently ignored it and ran on every path).
+// Static chunks and images never need the session check.
 export const config = {
-  matcher: [...FT_MIDDLEWARE_MATCHER],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
 }

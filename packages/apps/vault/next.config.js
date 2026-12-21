@@ -34,10 +34,7 @@ for (const [k, v] of Object.entries(clientEnv)) {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  swcMinify: true,
-  experimental: {
-    outputFileTracingRoot: path.join(__dirname, '../../..'),
-  },
+  outputFileTracingRoot: path.join(__dirname, '../../..'),
   env: clientEnv,
   async headers() {
     return [

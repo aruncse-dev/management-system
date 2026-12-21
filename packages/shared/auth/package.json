@@ -30,11 +30,11 @@
     "jose": "^5.0.0"
   },
   "peerDependencies": {
-    "next": "^14.0.0"
+    "next": "^15.0.0"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
-    "next": "^14.0.0",
+    "next": "15.5.31",
     "typescript": "^5.2.0",
     "eslint": "^8.50.0"
   }
