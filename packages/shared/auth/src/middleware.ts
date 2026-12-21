@@ -51,6 +51,34 @@ export function defaultIsPublicPath(pathname: string): boolean {
   return false
 }
 
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+/**
+ * A state-changing /api request whose `Origin` names another site.
+ *
+ * The session cookie is SameSite=Lax, which already keeps it off cross-site
+ * POSTs; this is the second lock (older browsers, a same-site sibling app, and
+ * login CSRF on /api/auth/google, which needs no cookie at all). A request
+ * without an Origin header (curl, some older clients) is left to SameSite.
+ */
+export function isCrossOriginWrite(request: NextRequest): boolean {
+  if (SAFE_METHODS.has(request.method.toUpperCase())) return false
+  const p = request.nextUrl.pathname
+  if (p !== '/api' && !p.startsWith('/api/')) return false
+  const origin = request.headers.get('origin')
+  if (!origin) return false
+  if (origin === 'null') return true
+  const host = (request.headers.get('x-forwarded-host') || request.headers.get('host') || request.nextUrl.host)
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+  try {
+    return new URL(origin).host.toLowerCase() !== host
+  } catch {
+    return true
+  }
+}
+
 export type CreateFtMiddlewareOptions = {
   getSessionOptions: GetFtSessionOptions
   /** If pathname matches these (case-insensitive) and URL casing differs, 308 redirect to lowercase */
@@ -99,6 +127,10 @@ export function createFtMiddleware(options: CreateFtMiddlewareOptions) {
         url.pathname = lower
         return NextResponse.redirect(url, 308)
       }
+    }
+
+    if (isCrossOriginWrite(request)) {
+      return NextResponse.json({ ok: false, error: 'Cross-site request refused' }, { status: 403 })
     }
 
     if (isPublicPath(pathnameRaw)) {
