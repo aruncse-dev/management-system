@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto'
 import { and, asc, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm'
 import { getIronSession } from 'iron-session'
 import type { FtSessionData } from '@fintracker-vault/auth'
-import { getDb, attendance, staffMembers } from '@fintracker-vault/db'
+import { getDb, attendance, listOrgsForUserEmail, staffMembers } from '@fintracker-vault/db'
 import { getSessionOptions } from '../../lib/session'
 import { computeMonthPay } from '../../lib/payroll'
 import type { SalaryBasis, WeeklyOff } from '../../types'
@@ -87,9 +87,18 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return fail(res, 401, 'Unauthorized', traceId)
     }
 
-    const orgId = session.activeOrgId?.trim()
+    // Re-checked on every call: the session's org only counts while the user is
+    // still active and still a member of it (the cookie slides for as long as
+    // the phone is used, so sign-in time alone is not enough).
+    const orgs = await listOrgsForUserEmail(session.email)
+    const sessionOrgId = session.activeOrgId?.trim()
+    const orgId = (sessionOrgId ? orgs.find(o => o.id === sessionOrgId) : undefined)?.id ?? orgs[0]?.id
     if (!orgId) {
-      return fail(res, 400, 'No active org', traceId)
+      return fail(res, 403, 'Your account is not in an active organization. Ask an administrator to add you to one.', traceId)
+    }
+    if (orgId !== sessionOrgId) {
+      session.activeOrgId = orgId
+      await session.save()
     }
 
     const db = getDb()

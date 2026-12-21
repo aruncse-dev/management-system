@@ -970,7 +970,7 @@ export async function handleFintrackerMainApi(req: NextApiRequest, res: NextApiR
             : 'upstox'
         const orgId = await requireOrgIdForIntegrations(em, session.activeOrgId)
         if (!orgId) return fail(res, 400, 'Organization required for integrations', traceId)
-        const auth = await getIntegrationAuthUrl(orgId, provider, req.headers)
+        const auth = await getIntegrationAuthUrl(orgId, provider, em, req.headers)
         if (!auth) {
           const row = await getIntegrationProviderBySlug(provider)
           if (!row || !integrationHasCredentials(row)) {

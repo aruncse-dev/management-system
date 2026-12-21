@@ -32,11 +32,24 @@ export type VerifiedGoogleCredential = {
   nonce?: string
 }
 
+/** Google signs ID tokens with either issuer spelling. */
+export const GOOGLE_ID_TOKEN_ISSUERS = ['https://accounts.google.com', 'accounts.google.com']
+
 /**
- * Verify a Google Identity Services ID token (signature, issuer, audience).
+ * How old a sign-in credential may be. The Google button mints a new one on
+ * every tap, so a real sign-in is seconds old; this only narrows how long a
+ * leaked token (a log, a screenshot of devtools) could be replayed — Google's
+ * own `exp` allows an hour.
+ */
+export const GOOGLE_ID_TOKEN_MAX_AGE_S = 10 * 60
+
+/**
+ * Verify a Google Identity Services ID token: signature (Google's JWKS),
+ * issuer, audience (our client id), `exp`, an `iat` at most
+ * `GOOGLE_ID_TOKEN_MAX_AGE_S` old, and a verified email address.
  *
- * Shared by sign-in and the vault's unlock step so the two cannot disagree on
- * what counts as a valid credential.
+ * Shared by sign-in (all apps, admin included) and the vault's unlock step so
+ * they cannot disagree on what counts as a valid credential.
  */
 export async function verifyGoogleIdToken(
   credential: string,
@@ -45,9 +58,16 @@ export async function verifyGoogleIdToken(
   if (!clientId) return { ok: false, status: 500, error: 'Google client ID not configured' }
   try {
     const { payload } = await jwtVerify(credential, JWKS, {
-      issuer: 'https://accounts.google.com',
+      issuer: GOOGLE_ID_TOKEN_ISSUERS,
       audience: clientId,
+      maxTokenAge: GOOGLE_ID_TOKEN_MAX_AGE_S,
+      algorithms: ['RS256'],
     })
+    // Google says to trust `email` only when it is verified; access is keyed by
+    // email, so an unverified one must never sign anybody in.
+    if (payload.email_verified !== true && payload.email_verified !== 'true') {
+      return { ok: false, status: 401, error: 'Google account email is not verified' }
+    }
     const email = String(payload.email || '')
       .trim()
       .toLowerCase()
@@ -177,8 +197,9 @@ export async function handleLogoutPost(
   }
 
   const session = await getIronSession<FtSessionData>(req, res, sessionOptions)
+  // `destroy()` itself sends the expired cookie. A `save()` after it used to add
+  // a second Set-Cookie with a fresh (empty) sealed session for another 7 days.
   session.destroy()
-  await session.save()
 
   return res.status(200).json({ ok: true })
 }

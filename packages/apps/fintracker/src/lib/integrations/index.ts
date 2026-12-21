@@ -48,6 +48,7 @@ export async function isProviderEnabledForOrg(orgId: string, appSlug: string, pr
 export async function getIntegrationAuthUrl(
   orgId: string,
   providerSlug: string,
+  email: string,
   headers?: OAuthRedirectHeaders,
 ): Promise<{ url: string; redirectUri: string } | null> {
   const provider = await getIntegrationProviderBySlug(providerSlug)
@@ -63,7 +64,7 @@ export async function getIntegrationAuthUrl(
   if (!creds) return null
 
   const redirectUri = resolveIntegrationOAuthRedirectUri(headers)
-  const state = signIntegrationOAuthState(newIntegrationOAuthState(orgId, providerSlug))
+  const state = signIntegrationOAuthState(newIntegrationOAuthState(orgId, providerSlug, email))
 
   if (providerSlug === 'upstox') {
     const url = buildUpstoxAuthUrl({

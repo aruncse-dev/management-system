@@ -76,16 +76,27 @@ export async function ensureUserRow(email: string, displayName?: string) {
   await upsertUser(normalized, displayName)
 }
 
+/**
+ * Active orgs this user may work in — and none at all unless the user is
+ * `active` themselves.
+ *
+ * Every app re-checks access with this on each API call (fintracker via
+ * `resolveActiveOrgId`, vault via `loadVaultAccess`, staff in its API), so
+ * joining `users` here is what makes suspending someone take effect at once
+ * instead of when their sliding session cookie finally lapses.
+ */
 export async function listOrgsForUserEmail(email: string): Promise<{ id: string; name: string }[]> {
   const db = getDb()
   return db
     .select({ id: organizations.id, name: organizations.name })
     .from(orgMembers)
     .innerJoin(organizations, eq(orgMembers.orgId, organizations.id))
+    .innerJoin(users, eq(users.email, orgMembers.userEmail))
     .where(
       and(
         eq(orgMembers.userEmail, email.toLowerCase()),
         eq(organizations.status, 'active'),
+        eq(users.status, 'active'),
       ),
     )
     .orderBy(asc(organizations.name))
@@ -117,6 +128,11 @@ export async function verifyProvisionedGoogleUser(
   }
   if (user.status === 'suspended') {
     return { allowed: false, error: 'Account suspended. Contact an administrator.', statusCode: 403 }
+  }
+  // Only `active` signs in. Checking for 'suspended' alone let any other status
+  // (an admin typing 'inactive', 'disabled', …) straight through.
+  if (String(user.status || '').toLowerCase() !== 'active') {
+    return { allowed: false, error: 'Account inactive. Contact an administrator.', statusCode: 403 }
   }
   return { allowed: true }
 }
