@@ -59,7 +59,7 @@
     "check:supply-chain": "node scripts/check-actions-pinned.mjs && node scripts/check-lockfile.mjs"
   },
   "devDependencies": {
-    "prettier": "^3.0.0",
+    "prettier": "^3.10.3",
     "eslint": "^8.50.0",
     "eslint-config-next": "15.5.31",
     "turbo": "^1.10.0",
